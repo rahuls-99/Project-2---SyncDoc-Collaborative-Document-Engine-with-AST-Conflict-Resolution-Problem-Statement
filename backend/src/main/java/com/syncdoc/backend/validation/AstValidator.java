@@ -1,11 +1,13 @@
 package com.syncdoc.backend.validation;
 
+import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.HashSet;
 import java.util.Set;
 
+@Component
 public class AstValidator {
 
     private static final JsonMapper JSON_MAPPER = JsonMapper.shared();
