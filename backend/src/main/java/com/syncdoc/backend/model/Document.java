@@ -1,7 +1,9 @@
 package com.syncdoc.backend.model;
 
+import com.syncdoc.backend.validation.AstValidationListener;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -14,6 +16,7 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "documents")
+@EntityListeners(AstValidationListener.class)
 public class Document {
 
     @Id
