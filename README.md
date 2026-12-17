@@ -92,16 +92,14 @@ SyncDoc follows a client-server architecture consisting of the following compone
 
 | Member | Role | Responsibilities |
 |---|---|---|
-| Rahul | Team Leader & Backend Developer | Java, Spring Boot, REST APIs, MySQL |
-| Soumili | Frontend Developer | React.js, UI Development |
-| Rachna | Frontend Developer | React.js, UI Design & Frontend Functionality |
+| Rahul | Team Leader & Backend Developer | Java, Spring Boot, REST APIs, MySQL, WebSocket Relay & Security |
+| Rachna | Frontend Developer | React.js, UI Design, Block Editor, Yjs Integration & Frontend Functionality |
 
 ## 🚀 Project Status
 
 **Currently in Initial Development Phase.**
 
 The team is working on the initial project setup, backend development, database integration, and frontend development.
-
 ## 🎯 Project Goal
 
 To develop a scalable, reliable, and efficient real-time collaborative document engine that enables multiple users to work together seamlessly while maintaining document consistency and resolving concurrent editing conflicts.
