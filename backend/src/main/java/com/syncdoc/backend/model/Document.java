@@ -10,6 +10,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -35,6 +36,10 @@ public class Document {
     @Column(nullable = false)
     private Long revision = 1L;
 
+    @Version
+    @Column(name = "version")
+    private Long version;
+
     @Column(name = "owner_user_id", nullable = false, length = 64)
     private String ownerUserId;
 
@@ -52,6 +57,9 @@ public class Document {
         }
         if (this.revision == null) {
             this.revision = 1L;
+        }
+        if (this.version == null) {
+            this.version = 0L;
         }
         LocalDateTime now = LocalDateTime.now();
         this.createdAt = now;
@@ -101,6 +109,14 @@ public class Document {
 
     public void setRevision(Long revision) {
         this.revision = revision;
+    }
+
+    public Long getVersion() {
+        return version;
+    }
+
+    public void setVersion(Long version) {
+        this.version = version;
     }
 
     public String getOwnerUserId() {
