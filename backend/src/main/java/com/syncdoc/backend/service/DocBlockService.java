@@ -4,7 +4,9 @@ import com.syncdoc.backend.dto.BlockMutationResponse;
 import com.syncdoc.backend.dto.DeleteBlockRequest;
 import com.syncdoc.backend.dto.UpdateBlockRequest;
 import com.syncdoc.backend.model.Document;
+import com.syncdoc.backend.entity.User;
 import com.syncdoc.backend.repository.DocumentRepository;
+import com.syncdoc.backend.repository.UserRepository;
 import com.syncdoc.backend.validation.AstValidationException;
 import com.syncdoc.backend.validation.AstValidator;
 import org.springframework.http.HttpStatus;
@@ -23,13 +25,16 @@ import java.util.Map;
 @Service
 public class DocBlockService {
     private final DocumentRepository documentRepository;
+    private final UserRepository userRepository;
     private final AstValidator astValidator;
     private final ObjectMapper objectMapper;
     public DocBlockService(
             DocumentRepository documentRepository,
+            UserRepository userRepository,
             AstValidator astValidator,
             ObjectMapper objectMapper) {
         this.documentRepository = documentRepository;
+        this.userRepository = userRepository;
         this.astValidator = astValidator;
         this.objectMapper = objectMapper;
     }

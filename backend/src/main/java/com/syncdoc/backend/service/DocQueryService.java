@@ -3,7 +3,9 @@ package com.syncdoc.backend.service;
 import com.syncdoc.backend.dto.DocDetailResponse;
 import com.syncdoc.backend.dto.DocSummaryResponse;
 import com.syncdoc.backend.model.Document;
+import com.syncdoc.backend.entity.User;
 import com.syncdoc.backend.repository.DocumentRepository;
+import com.syncdoc.backend.repository.UserRepository;
 import com.syncdoc.backend.validation.AstValidationException;
 import com.syncdoc.backend.validation.AstValidator;
 import org.springframework.http.HttpStatus;
@@ -24,12 +26,15 @@ import java.util.Map;
 public class DocQueryService {
 
     private final DocumentRepository documentRepository;
+    private final UserRepository userRepository;
     private final AstValidator astValidator;
 
     public DocQueryService(
             DocumentRepository documentRepository,
+            UserRepository userRepository,
             AstValidator astValidator) {
         this.documentRepository = documentRepository;
+        this.userRepository = userRepository;
         this.astValidator = astValidator;
     }
 
@@ -342,5 +347,22 @@ public class DocQueryService {
                 pos++;
             }
         }
+    }
+    private boolean isOwner(Document doc, User user) {
+        String storedOwner = doc.getOwnerUserId();
+        if (storedOwner == null || storedOwner.isBlank()) {
+            return false;
+        }
+        return storedOwner.equals(user.getUserId())
+                || storedOwner.equalsIgnoreCase(user.getEmail())
+                || storedOwner.equals(String.valueOf(user.getId()));
+    }
+    private User resolveCurrentUser() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || auth.getName() == null || auth.getName().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Unauthenticated request");
+        }
+        return userRepository.findByEmail(auth.getName())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated user not found"));
     }
 }

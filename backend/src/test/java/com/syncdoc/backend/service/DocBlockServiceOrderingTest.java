@@ -6,6 +6,7 @@ import com.syncdoc.backend.dto.DeleteBlockRequest;
 import com.syncdoc.backend.dto.UpdateBlockRequest;
 import com.syncdoc.backend.model.Document;
 import com.syncdoc.backend.repository.DocumentRepository;
+import com.syncdoc.backend.repository.UserRepository;
 import com.syncdoc.backend.validation.AstValidationException;
 import com.syncdoc.backend.validation.AstValidator;
 import org.junit.jupiter.api.AfterEach;
@@ -46,6 +47,7 @@ class DocBlockServiceOrderingTest {
 
     @Mock
     private DocumentRepository documentRepository;
+    private UserRepository userRepository;
 
     @Mock
     private AstValidator astValidator;
@@ -57,7 +59,7 @@ class DocBlockServiceOrderingTest {
     @BeforeEach
     void setUp() {
         objectMapper = new ObjectMapper();
-        docBlockService = new DocBlockService(documentRepository, astValidator, objectMapper);
+        docBlockService = new DocBlockService(documentRepository, userRepository, astValidator, objectMapper);
 
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(OWNER_EMAIL, "pwd", List.of())
