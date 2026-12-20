@@ -3,16 +3,15 @@ package com.syncdoc.backend.service;
 import com.syncdoc.backend.dto.CreateDocumentRequest;
 import com.syncdoc.backend.dto.DocumentResponse;
 import com.syncdoc.backend.dto.UpdateDocumentRequest;
-import com.syncdoc.backend.model.Document;
 import com.syncdoc.backend.entity.User;
+import com.syncdoc.backend.model.Document;
 import com.syncdoc.backend.repository.DocumentRepository;
 import com.syncdoc.backend.repository.UserRepository;
+import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
-
-import java.util.List;
 
 @Service
 public class DocumentService {
@@ -25,16 +24,29 @@ public class DocumentService {
         this.userRepository = userRepository;
     }
 
-    private String resolveOwnerUserId(String principalEmail) {
-        User user = userRepository.findByEmail(principalEmail)
+    private User resolveUser(String principalEmail) {
+        return userRepository.findByEmail(principalEmail)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated user not found"));
-        return user.getUserId();
     }
 
-    private Document findOwnedDocument(String docId, String ownerUserId) {
+    private String resolveOwnerUserId(String principalEmail) {
+        return resolveUser(principalEmail).getUserId();
+    }
+
+    private boolean isOwner(Document doc, User user) {
+        String storedOwner = doc.getOwnerUserId();
+        if (storedOwner == null || storedOwner.isBlank()) {
+            return false;
+        }
+        return storedOwner.equals(user.getUserId())
+                || storedOwner.equalsIgnoreCase(user.getEmail())
+                || storedOwner.equals(String.valueOf(user.getId()));
+    }
+
+    private Document findOwnedDocument(String docId, User user) {
         Document doc = documentRepository.findByDocId(docId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Document not found"));
-        if (!ownerUserId.equals(doc.getOwnerUserId())) {
+        if (!isOwner(doc, user)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You do not have access to this document");
         }
         return doc;
@@ -65,15 +77,15 @@ public class DocumentService {
 
     @Transactional(readOnly = true)
     public DocumentResponse getDocument(String principalEmail, String docId) {
-        String ownerUserId = resolveOwnerUserId(principalEmail);
-        Document doc = findOwnedDocument(docId, ownerUserId);
+        User user = resolveUser(principalEmail);
+        Document doc = findOwnedDocument(docId, user);
         return DocumentResponse.fromEntity(doc);
     }
 
     @Transactional
     public DocumentResponse updateDocument(String principalEmail, String docId, UpdateDocumentRequest request) {
-        String ownerUserId = resolveOwnerUserId(principalEmail);
-        Document doc = findOwnedDocument(docId, ownerUserId);
+        User user = resolveUser(principalEmail);
+        Document doc = findOwnedDocument(docId, user);
 
         if (request.getTitle() != null && !request.getTitle().isBlank()) {
             doc.setTitle(request.getTitle().trim());
@@ -91,8 +103,8 @@ public class DocumentService {
 
     @Transactional
     public void deleteDocument(String principalEmail, String docId) {
-        String ownerUserId = resolveOwnerUserId(principalEmail);
-        Document doc = findOwnedDocument(docId, ownerUserId);
+        User user = resolveUser(principalEmail);
+        Document doc = findOwnedDocument(docId, user);
         documentRepository.delete(doc);
     }
 }
