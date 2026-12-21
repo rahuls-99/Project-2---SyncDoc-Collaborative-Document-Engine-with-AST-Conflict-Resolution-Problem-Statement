@@ -1,4 +1,5 @@
 package com.syncdoc.backend.websocket;
+import com.syncdoc.backend.entity.User;
 import com.syncdoc.backend.model.Document;
 import com.syncdoc.backend.repository.DocumentRepository;
 import com.syncdoc.backend.repository.UserRepository;
@@ -52,16 +53,24 @@ public class JwtHandshakeInterceptor implements HandshakeInterceptor {
             return false;
         }
         Optional<Document> docOpt = documentRepository.findByDocId(docId);
+
         if (docOpt.isEmpty()) {
             response.setStatusCode(HttpStatus.NOT_FOUND);
             return false;
         }
-        if (!isDocumentOwner(docOpt.get(), email)) {
+        Optional<User> userOpt = userRepository.findByEmail(email);
+        Document doc = docOpt.get();
+        if (!isDocumentOwner(doc, email, userOpt.orElse(null))) {
             response.setStatusCode(HttpStatus.FORBIDDEN);
             return false;
         }
+        String resolvedUserId = userOpt.map(User::getUserId)
+                .filter(id -> id != null && !id.isBlank())
+                .orElse(email);
         attributes.put("docId", docId);
-        attributes.put("docNumericId", docOpt.get().getId());
+        attributes.put("docNumericId", doc.getId());
+        attributes.put("userId", resolvedUserId);
+        attributes.put("email", email);
         attributes.put("userEmail", email);
         return true;
     }
@@ -72,19 +81,24 @@ public class JwtHandshakeInterceptor implements HandshakeInterceptor {
             @NonNull WebSocketHandler wsHandler,
             Exception exception) {
     }
-    private boolean isDocumentOwner(Document doc, String email) {
+    private boolean isDocumentOwner(Document doc, String email, User user) {
         String owner = doc.getOwnerUserId();
         if (owner == null || owner.isBlank()) {
             return false;
         }
-        if (owner.equalsIgnoreCase(email)) {
+        if (email != null && owner.equalsIgnoreCase(email)) {
             return true;
         }
-        return userRepository.findByEmail(email)
-                .map(user -> owner.equals(user.getUserId())
-                        || owner.equals(String.valueOf(user.getId()))
-                        || owner.equalsIgnoreCase(user.getEmail()))
-                .orElse(false);
+        return isOwner(doc, user);
+    }
+    private boolean isOwner(Document doc, User user) {
+        String storedOwner = doc.getOwnerUserId();
+        if (storedOwner == null || storedOwner.isBlank() || user == null) {
+            return false;
+        }
+        return storedOwner.equals(user.getUserId())
+                || (user.getEmail() != null && storedOwner.equalsIgnoreCase(user.getEmail()))
+                || (user.getId() != null && storedOwner.equals(String.valueOf(user.getId())));
     }
     private String extractDocId(URI uri) {
         if (uri == null) {

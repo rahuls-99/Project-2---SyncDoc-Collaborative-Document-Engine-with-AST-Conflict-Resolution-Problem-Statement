@@ -24,7 +24,9 @@ public class WebSocketConfig implements WebSocketConfigurer {
         this.allowedOrigins = List.of(
                 "http://localhost:5173",
                 "http://127.0.0.1:5173",
-                "http://100.107.61.66:5173");
+                "http://100.107.61.66:5173",
+                "http://100.107.61.66:8080");
+
     }
 
     @Override
