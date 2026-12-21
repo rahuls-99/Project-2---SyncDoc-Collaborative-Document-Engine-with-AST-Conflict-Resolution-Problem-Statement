@@ -1,73 +1,47 @@
 package com.syncdoc.backend.websocket;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArraySet;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.BinaryMessage;
-import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
 @Component
 public class SyncRoomManager {
 
-    private final ConcurrentHashMap<Long, Set<WebSocketSession>> rooms = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Set<WebSocketSession>> rooms = new ConcurrentHashMap<>();
 
-    public void join(Long docId, WebSocketSession session) {
-        rooms.computeIfAbsent(docId, k -> new CopyOnWriteArraySet<>()).add(session);
+    public void join(String docId, WebSocketSession session) {
+        rooms.computeIfAbsent(docId, k -> ConcurrentHashMap.newKeySet()).add(session);
     }
 
-    public void leave(Long docId, WebSocketSession session) {
-        Set<WebSocketSession> sessions = rooms.get(docId);
-        if (sessions != null) {
-            sessions.remove(session);
-            if (sessions.isEmpty()) {
-                rooms.remove(docId);
+    public void leave(String docId, WebSocketSession session) {
+        Set<WebSocketSession> peers = rooms.get(docId);
+        if (peers != null) {
+            peers.remove(session);
+            if (peers.isEmpty()) {
+                rooms.remove(docId, peers);
             }
         }
     }
 
-    public void broadcastBinary(Long docId, WebSocketSession sender, ByteBuffer payload) {
-        Set<WebSocketSession> sessions = rooms.get(docId);
-        if (sessions == null) {
+    public void broadcastExcludingSender(String docId, WebSocketSession sender, byte[] payload) {
+        Set<WebSocketSession> peers = rooms.get(docId);
+        if (peers == null || peers.isEmpty()) {
             return;
         }
-        for (WebSocketSession peer : sessions) {
-            if (!peer.isOpen() || peer.getId().equals(sender.getId())) {
-                continue;
-            }
-            synchronized (peer) {
+        BinaryMessage message = new BinaryMessage(payload);
+        for (WebSocketSession peer : peers) {
+            if (peer.isOpen() && !peer.getId().equals(sender.getId())) {
                 try {
-                    peer.sendMessage(new BinaryMessage(payload.duplicate()));
+                    synchronized (peer) {
+                        peer.sendMessage(message);
+                    }
                 } catch (IOException ignored) {
+                    leave(docId, peer);
                 }
             }
         }
-    }
-
-    public void broadcastText(Long docId, WebSocketSession sender, String json) {
-        Set<WebSocketSession> sessions = rooms.get(docId);
-        if (sessions == null) {
-            return;
-        }
-        TextMessage message = new TextMessage(json);
-        for (WebSocketSession peer : sessions) {
-            if (!peer.isOpen() || peer.getId().equals(sender.getId())) {
-                continue;
-            }
-            synchronized (peer) {
-                try {
-                    peer.sendMessage(message);
-                } catch (IOException ignored) {
-                }
-            }
-        }
-    }
-
-    public int participantCount(Long docId) {
-        Set<WebSocketSession> sessions = rooms.get(docId);
-        return sessions == null ? 0 : sessions.size();
     }
 }

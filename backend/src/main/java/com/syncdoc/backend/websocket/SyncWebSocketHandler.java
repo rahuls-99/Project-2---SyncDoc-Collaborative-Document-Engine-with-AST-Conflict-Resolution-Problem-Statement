@@ -1,94 +1,61 @@
 package com.syncdoc.backend.websocket;
 
+import com.syncdoc.backend.entity.DocUpdate;
 import com.syncdoc.backend.service.DocUpdatePersistenceService;
-import org.jspecify.annotations.NonNull;
+import java.util.List;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.BinaryMessage;
 import org.springframework.web.socket.CloseStatus;
-import org.springframework.web.socket.PongMessage;
-import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
-import org.springframework.web.socket.handler.AbstractWebSocketHandler;
+import org.springframework.web.socket.handler.BinaryWebSocketHandler;
 
 @Component
-public class SyncWebSocketHandler extends AbstractWebSocketHandler {
+public class SyncWebSocketHandler extends BinaryWebSocketHandler {
 
     private final SyncRoomManager roomManager;
-    private final BlockLockService blockLockService;
     private final DocUpdatePersistenceService persistenceService;
 
-    public SyncWebSocketHandler(
-            SyncRoomManager roomManager,
-            BlockLockService blockLockService,
-            DocUpdatePersistenceService persistenceService) {
+    public SyncWebSocketHandler(SyncRoomManager roomManager, DocUpdatePersistenceService persistenceService) {
         this.roomManager = roomManager;
-        this.blockLockService = blockLockService;
         this.persistenceService = persistenceService;
     }
 
     @Override
-    public void afterConnectionEstablished(@NonNull WebSocketSession session) {
-        Long docId = (Long) session.getAttributes().get("docNumericId");
-        String userEmail = (String) session.getAttributes().get("userEmail");
-        if (docId == null) {
+    public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+        String docId = (String) session.getAttributes().get("docId");
+        if (docId == null || docId.isBlank()) {
+            session.close(CloseStatus.POLICY_VIOLATION);
             return;
         }
         roomManager.join(docId, session);
-        roomManager.broadcastText(
-                docId,
-                session,
-                "{\"type\":\"presence:join\",\"user\":\"" + userEmail + "\",\"peers\":" + roomManager.participantCount(docId) + "}");
-    }
 
-    @Override
-    protected void handleBinaryMessage(@NonNull WebSocketSession session, @NonNull BinaryMessage message) {
-        Long docId = (Long) session.getAttributes().get("docNumericId");
-        String userEmail = (String) session.getAttributes().get("userEmail");
-        if (docId == null) {
-            return;
-        }
-        byte[] bytes = new byte[message.getPayload().remaining()];
-        message.getPayload().get(bytes);
-
-        roomManager.broadcastBinary(docId, session, message.getPayload());
-        persistenceService.enqueueDelta(docId, userEmail, bytes);
-    }
-
-    @Override
-    protected void handleTextMessage(@NonNull WebSocketSession session, @NonNull TextMessage message) {
-        Long docId = (Long) session.getAttributes().get("docNumericId");
-        String payload = message.getPayload();
-        if ("{\"type\":\"ping\"}".equals(payload)) {
-            synchronized (session) {
-                try {
-                    session.sendMessage(new TextMessage("{\"type\":\"pong\"}"));
-                } catch (Exception ignored) {
-                }
-            }
-            return;
-        }
-        if (docId != null) {
-            roomManager.broadcastText(docId, session, payload);
+        List<DocUpdate> backlog = persistenceService.loadDeltasAfter(docId, 0L);
+        for (DocUpdate item : backlog) {
+            session.sendMessage(new BinaryMessage(item.getDeltaPayload()));
         }
     }
 
     @Override
-    protected void handlePongMessage(@NonNull WebSocketSession session, @NonNull PongMessage message) {
+    protected void handleBinaryMessage(WebSocketSession session, BinaryMessage message) {
+        String docId = (String) session.getAttributes().get("docId");
+        String userId = String.valueOf(session.getAttributes().getOrDefault("userId", "unknown"));
+        String email = String.valueOf(session.getAttributes().getOrDefault("email", "unknown"));
+
+        byte[] delta = new byte[message.getPayload().remaining()];
+        message.getPayload().get(delta);
+
+        // 1. Live fan-out first (sender excluded)
+        roomManager.broadcastExcludingSender(docId, session, delta);
+
+        // 2. Append to MySQL in separate REQUIRES_NEW transaction
+        persistenceService.appendDelta(docId, userId, email, "ws-client", delta);
     }
 
     @Override
-    public void afterConnectionClosed(@NonNull WebSocketSession session, @NonNull CloseStatus status) {
-        Long docId = (Long) session.getAttributes().get("docNumericId");
-        String userEmail = (String) session.getAttributes().get("userEmail");
+    public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        String docId = (String) session.getAttributes().get("docId");
         if (docId != null) {
             roomManager.leave(docId, session);
-            if (userEmail != null) {
-                blockLockService.releaseAllForUser(docId, userEmail);
-            }
-            roomManager.broadcastText(
-                    docId,
-                    session,
-                    "{\"type\":\"presence:leave\",\"user\":\"" + userEmail + "\",\"peers\":" + roomManager.participantCount(docId) + "}");
         }
     }
 }

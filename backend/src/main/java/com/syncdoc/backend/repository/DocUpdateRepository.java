@@ -6,8 +6,7 @@ import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface DocUpdateRepository extends JpaRepository<DocUpdate, Long> {
-
-    Optional<DocUpdate> findTopByDocIdOrderBySeqNoDesc(Long docId);
-
-    List<DocUpdate> findByDocIdAndSeqNoGreaterThanOrderBySeqNoAsc(Long docId, Long seqNo);
+    Optional<DocUpdate> findTopByDocIdOrderBySeqDesc(String docId);
+    List<DocUpdate> findByDocIdAndSeqGreaterThanOrderBySeqAsc(String docId, Long afterSeq);
+    long countByDocId(String docId);
 }
