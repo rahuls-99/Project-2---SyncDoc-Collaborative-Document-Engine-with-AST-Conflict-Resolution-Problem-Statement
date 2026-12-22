@@ -17,13 +17,15 @@ public class SyncRoomManager {
     }
 
     public void leave(String docId, WebSocketSession session) {
-        Set<WebSocketSession> peers = rooms.get(docId);
-        if (peers != null) {
+        rooms.computeIfPresent(docId, (key, peers) -> {
             peers.remove(session);
-            if (peers.isEmpty()) {
-                rooms.remove(docId, peers);
-            }
-        }
+            return peers.isEmpty() ? null : peers;
+        });
+    }
+
+    public boolean isRoomEmpty(String docId) {
+        Set<WebSocketSession> sessions = rooms.get(docId);
+        return sessions == null || sessions.isEmpty();
     }
 
     public void broadcastExcludingSender(String docId, WebSocketSession sender, byte[] payload) {
