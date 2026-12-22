@@ -1,49 +1,52 @@
-package com.syncdoc.backend.websocket;
-
 import java.io.IOException;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import org.springframework.stereotype.Component;
-import org.springframework.web.socket.BinaryMessage;
+import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
-@Component
-public class SyncRoomManager {
+// Inside SyncRoomManager:
+private final ConcurrentHashMap<String, Set<WebSocketSession>> rooms = new ConcurrentHashMap<>();
 
-    private final ConcurrentHashMap<String, Set<WebSocketSession>> rooms = new ConcurrentHashMap<>();
-
-    public void join(String docId, WebSocketSession session) {
-        rooms.computeIfAbsent(docId, k -> ConcurrentHashMap.newKeySet()).add(session);
-    }
-
-    public void leave(String docId, WebSocketSession session) {
-        rooms.computeIfPresent(docId, (key, peers) -> {
-            peers.remove(session);
-            return peers.isEmpty() ? null : peers;
-        });
-    }
-
-    public boolean isRoomEmpty(String docId) {
-        Set<WebSocketSession> sessions = rooms.get(docId);
-        return sessions == null || sessions.isEmpty();
-    }
-
-    public void broadcastExcludingSender(String docId, WebSocketSession sender, byte[] payload) {
-        Set<WebSocketSession> peers = rooms.get(docId);
-        if (peers == null || peers.isEmpty()) {
-            return;
+        public Set<WebSocketSession> sessions(String docId) {
+            return rooms.getOrDefault(docId, Set.of());
         }
-        BinaryMessage message = new BinaryMessage(payload);
-        for (WebSocketSession peer : peers) {
-            if (peer.isOpen() && !peer.getId().equals(sender.getId())) {
+
+        public boolean isRoomEmpty(String docId) {
+            Set<WebSocketSession> sessions = rooms.get(docId);
+            return sessions == null || sessions.isEmpty();
+        }
+
+        public void broadcastText(String docId, String jsonPayload, String excludeSessionId) {
+            Set<WebSocketSession> sessions = rooms.get(docId);
+            if (sessions == null || sessions.isEmpty()) {
+                return;
+            }
+            TextMessage message = new TextMessage(jsonPayload);
+            for (WebSocketSession session : sessions) {
+                if (!session.isOpen()) {
+                    continue;
+                }
+                if (excludeSessionId != null && excludeSessionId.equals(session.getId())) {
+                    continue;
+                }
                 try {
-                    synchronized (peer) {
-                        peer.sendMessage(message);
+                    synchronized (session) {
+                        session.sendMessage(message);
                     }
                 } catch (IOException ignored) {
-                    leave(docId, peer);
+                    // Stale sessions are cleaned up by afterConnectionClosed
                 }
             }
         }
-    }
-}
+
+        public void sendText(WebSocketSession session, String jsonPayload) {
+            if (session == null || !session.isOpen()) {
+                return;
+            }
+            try {
+                synchronized (session) {
+                    session.sendMessage(new TextMessage(jsonPayload));
+                }
+            } catch (IOException ignored) {
+            }
+        }

@@ -1,0 +1,82 @@
+{
+  "info": {
+    "name": "SyncDoc Day 10 Smoke (CRDT Persistence Worker)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Day 10 smoke tests for SyncDoc backend: Health, Login (JWT), and Document access verification."
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://100.107.61.66:8080" },
+    { "key": "docId", "value": "DOC-DF42CEFCDF" },
+    { "key": "email", "value": "rahul.test@syncdoc.local" },
+    { "key": "password", "value": "TestPass@123" },
+    { "key": "token", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "1. Health Check",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+              "pm.test('Body contains UP', function () { pm.expect(pm.response.text()).to.include('UP'); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Login (Save JWT)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+        },
+        "url": "{{baseUrl}}/api/auth/login"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Login 200 OK', function () { pm.response.to.have.status(200); });",
+              "var json = pm.response.json();",
+              "pm.test('JWT token returned', function () { pm.expect(json.token).to.be.a('string').and.not.empty; });",
+              "pm.collectionVariables.set('token', json.token);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Get Current User (/api/auth/me)",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{token}}" }
+        ],
+        "url": "{{baseUrl}}/api/auth/me"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Me 200 OK', function () { pm.response.to.have.status(200); });",
+              "pm.test('Email matches', function () { pm.expect(pm.response.text()).to.include(pm.collectionVariables.get('email')); });"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
