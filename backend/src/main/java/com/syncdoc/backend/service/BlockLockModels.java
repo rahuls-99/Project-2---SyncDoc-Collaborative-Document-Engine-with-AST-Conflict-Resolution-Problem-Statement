@@ -17,46 +17,56 @@ public final class BlockLockModels {
             Instant expiresAt
     ) {
         public boolean isExpired(Instant now) {
-            return expiresAt == null || !expiresAt.isAfter(now);
+            return !expiresAt.isAfter(now);
         }
     }
 
-    public enum LockOutcome {
-        GRANTED,
-        RENEWED,
-        DENIED,
-        RELEASED,
-        NOT_HELD
-    }
-
-    public record LockDecision(
-            LockOutcome outcome,
-            String docId,
-            String blockId,
-            LockEntry activeLock,
-            boolean stateChanged
-    ) {}
-
-    public record LockSnapshotPayload(
-            String type,
-            String docId,
-            List<LockEntry> locks
-    ) {}
-
-    public record LockStatePayload(
-            String type,
-            String docId,
-            String blockId,
-            String status,
-            LockEntry entry
-    ) {}
-
-    public record LockDeniedPayload(
-            String type,
-            String docId,
+    public record LockSnapshotItem(
             String blockId,
             String holderUserId,
             String senderEmail,
+            Instant acquiredAt,
             Instant expiresAt
+    ) {
+        public static LockSnapshotItem from(LockEntry entry) {
+            return new LockSnapshotItem(
+                    entry.blockId(),
+                    entry.holderUserId(),
+                    entry.senderEmail(),
+                    entry.acquiredAt(),
+                    entry.expiresAt()
+            );
+        }
+    }
+
+    public enum LockOutcomeStatus {
+        GRANTED,
+        RENEWED,
+        CONFLICT,
+        RELEASED,
+        NOT_OWNER,
+        NOT_FOUND
+    }
+
+    public record LockResult(
+            LockOutcomeStatus status,
+            String docId,
+            String blockId,
+            LockEntry currentLock,
+            boolean stateChanged
+    ) {}
+
+    public record LockClientEvent(
+            String type,      // "LOCK_BLOCK" | "UNLOCK_BLOCK"
+            String blockId
+    ) {}
+
+    public record LockBroadcastEvent(
+            String type,      // "LOCK_STATE" | "LOCK_CONFLICT" | "LOCK_SNAPSHOT"
+            String docId,
+            String blockId,
+            String status,
+            LockSnapshotItem lock,
+            List<LockSnapshotItem> locks
     ) {}
 }
