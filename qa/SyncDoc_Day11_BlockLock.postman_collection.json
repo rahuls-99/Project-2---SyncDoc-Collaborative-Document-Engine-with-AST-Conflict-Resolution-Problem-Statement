@@ -1,91 +1,196 @@
 {
-  "info": {
-    "name": "SyncDoc Day 11 - Block Locking & ACL",
-    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
-  },
-  "variable": [
-    { "key": "baseUrl", "value": "http://100.107.61.66:8080" },
-    { "key": "wsBaseUrl", "value": "ws://100.107.61.66:8080" },
-    { "key": "docId", "value": "DOC-DF42CEFCDF" },
-    { "key": "emailA", "value": "rahul.test@syncdoc.local" },
-    { "key": "passwordA", "value": "TestPass@123" },
-    { "key": "emailB", "value": "rachna.test@syncdoc.local" },
-    { "key": "passwordB", "value": "TestPass@123" },
-    { "key": "tokenA", "value": "" },
-    { "key": "tokenB", "value": "" }
-  ],
-  "item": [
-    {
-      "name": "1. Health Check",
-      "event": [{ "listen": "test", "script": { "exec": ["pm.test('Health 200', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
-      "request": { "method": "GET", "url": "{{baseUrl}}/api/health" }
-    },
-    {
-      "name": "2. Login User A (Owner)",
-      "event": [{
-        "listen": "test",
-        "script": {
-          "exec": [
-            "const data = pm.response.json();",
-            "if (data.token) pm.collectionVariables.set('tokenA', data.token);",
-            "pm.test('Login A 200', () => pm.response.to.have.status(200));"
-          ],
-          "type": "text/javascript"
-        }
-      }],
-      "request": {
-        "method": "POST",
-        "header": [{ "key": "Content-Type", "value": "application/json" }],
-        "body": { "mode": "raw", "raw": "{\"email\":\"{{emailA}}\",\"password\":\"{{passwordA}}\"}" },
-        "url": "{{baseUrl}}/api/auth/login"
-      }
-    },
-    {
-      "name": "3. Login User B (Non-Owner)",
-      "event": [{
-        "listen": "test",
-        "script": {
-          "exec": [
-            "const data = pm.response.json();",
-            "if (data.token) pm.collectionVariables.set('tokenB', data.token);",
-            "pm.test('Login B 200', () => pm.response.to.have.status(200));"
-          ],
-          "type": "text/javascript"
-        }
-      }],
-      "request": {
-        "method": "POST",
-        "header": [{ "key": "Content-Type", "value": "application/json" }],
-        "body": { "mode": "raw", "raw": "{\"email\":\"{{emailB}}\",\"password\":\"{{passwordB}}\"}" },
-        "url": "{{baseUrl}}/api/auth/login"
-      }
-    },
-    {
-      "name": "4. Auth Me (User A)",
-      "event": [{ "listen": "test", "script": { "exec": ["pm.test('Me A 200', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
-      "request": {
-        "method": "GET",
-        "header": [{ "key": "Authorization", "value": "Bearer {{tokenA}}" }],
-        "url": "{{baseUrl}}/api/auth/me"
-      }
-    },
-    {
-      "name": "5. Get Doc as Owner (200)",
-      "event": [{ "listen": "test", "script": { "exec": ["pm.test('Owner Doc 200', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
-      "request": {
-        "method": "GET",
-        "header": [{ "key": "Authorization", "value": "Bearer {{tokenA}}" }],
-        "url": "{{baseUrl}}/api/documents/{{docId}}"
-      }
-    },
-    {
-      "name": "6. Get Doc as Non-Owner (403)",
-      "event": [{ "listen": "test", "script": { "exec": ["pm.test('Non-Owner Doc 403', () => pm.response.to.have.status(403));"], "type": "text/javascript" } }],
-      "request": {
-        "method": "GET",
-        "header": [{ "key": "Authorization", "value": "Bearer {{tokenB}}" }],
-        "url": "{{baseUrl}}/api/documents/{{docId}}"
-      }
-    }
-  ]
+    "info":  {
+                 "name":  "SyncDoc Day 11 - Block Locking \u0026 ACL",
+                 "schema":  "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+             },
+    "variable":  [
+                     {
+                         "key":  "baseUrl",
+                         "value":  "http://100.107.61.66:8080"
+                     },
+                     {
+                         "key":  "wsBaseUrl",
+                         "value":  "ws://100.107.61.66:8080"
+                     },
+                     {
+                         "key":  "docId",
+                         "value":  "DOC-DF42CEFCDF"
+                     },
+                     {
+                         "key":  "emailA",
+                         "value":  "rahul.test@syncdoc.local"
+                     },
+                     {
+                         "key":  "passwordA",
+                         "value":  "TestPass@123"
+                     },
+                     {
+                         "key":  "emailB",
+                         "value":  "rachna.test@syncdoc.local"
+                     },
+                     {
+                         "key":  "passwordB",
+                         "value":  "TestPass@123"
+                     },
+                     {
+                         "key":  "tokenA",
+                         "value":  ""
+                     },
+                     {
+                         "key":  "tokenB",
+                         "value":  ""
+                     }
+                 ],
+    "item":  [
+                 {
+                     "name":  "1. Health Check",
+                     "event":  [
+                                   {
+                                       "listen":  "test",
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "pm.test(\u0027Health 200\u0027, () =\u003e pm.response.to.have.status(200));"
+                                                               ],
+                                                      "type":  "text/javascript"
+                                                  }
+                                   }
+                               ],
+                     "request":  {
+                                     "method":  "GET",
+                                     "url":  "{{baseUrl}}/api/health"
+                                 }
+                 },
+                 {
+                     "name":  "2. Login User A (Owner)",
+                     "event":  [
+                                   {
+                                       "listen":  "test",
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "const payload = pm.response.json();",
+                                                                   "if (payload.token) pm.collectionVariables.set(\u0027tokenA\u0027, payload.token);",
+                                                                   "pm.test(\u0027Login A 200\u0027, () =\u003e pm.response.to.have.status(200));"
+                                                               ],
+                                                      "type":  "text/javascript"
+                                                  }
+                                   }
+                               ],
+                     "request":  {
+                                     "method":  "POST",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Content-Type",
+                                                        "value":  "application/json"
+                                                    }
+                                                ],
+                                     "body":  {
+                                                  "mode":  "raw",
+                                                  "raw":  "{\"email\":\"{{emailA}}\",\"password\":\"{{passwordA}}\"}"
+                                              },
+                                     "url":  "{{baseUrl}}/api/auth/login"
+                                 }
+                 },
+                 {
+                     "name":  "3. Login User B (Non-Owner)",
+                     "event":  [
+                                   {
+                                       "listen":  "test",
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "const payload = pm.response.json();",
+                                                                   "if (payload.token) pm.collectionVariables.set(\u0027tokenB\u0027, payload.token);",
+                                                                   "pm.test(\u0027Login B 200\u0027, () =\u003e pm.response.to.have.status(200));"
+                                                               ],
+                                                      "type":  "text/javascript"
+                                                  }
+                                   }
+                               ],
+                     "request":  {
+                                     "method":  "POST",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Content-Type",
+                                                        "value":  "application/json"
+                                                    }
+                                                ],
+                                     "body":  {
+                                                  "mode":  "raw",
+                                                  "raw":  "{\"email\":\"{{emailB}}\",\"password\":\"{{passwordB}}\"}"
+                                              },
+                                     "url":  "{{baseUrl}}/api/auth/login"
+                                 }
+                 },
+                 {
+                     "name":  "4. Auth Me (User A)",
+                     "event":  [
+                                   {
+                                       "listen":  "test",
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "pm.test(\u0027Me A 200\u0027, () =\u003e pm.response.to.have.status(200));"
+                                                               ],
+                                                      "type":  "text/javascript"
+                                                  }
+                                   }
+                               ],
+                     "request":  {
+                                     "method":  "GET",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Authorization",
+                                                        "value":  "Bearer {{tokenA}}"
+                                                    }
+                                                ],
+                                     "url":  "{{baseUrl}}/api/auth/me"
+                                 }
+                 },
+                 {
+                     "name":  "5. Get Doc as Owner (200)",
+                     "event":  [
+                                   {
+                                       "listen":  "test",
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "pm.test(\u0027Owner Doc 200\u0027, () =\u003e pm.response.to.have.status(200));"
+                                                               ],
+                                                      "type":  "text/javascript"
+                                                  }
+                                   }
+                               ],
+                     "request":  {
+                                     "method":  "GET",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Authorization",
+                                                        "value":  "Bearer {{tokenA}}"
+                                                    }
+                                                ],
+                                     "url":  "{{baseUrl}}/api/documents/{{docId}}"
+                                 }
+                 },
+                 {
+                     "name":  "6. Get Doc as Non-Owner (403)",
+                     "event":  [
+                                   {
+                                       "listen":  "test",
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "pm.test(\u0027Non-Owner Doc 403\u0027, () =\u003e pm.response.to.have.status(403));"
+                                                               ],
+                                                      "type":  "text/javascript"
+                                                  }
+                                   }
+                               ],
+                     "request":  {
+                                     "method":  "GET",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Authorization",
+                                                        "value":  "Bearer {{tokenB}}"
+                                                    }
+                                                ],
+                                     "url":  "{{baseUrl}}/api/documents/{{docId}}"
+                                 }
+                 }
+             ]
 }
