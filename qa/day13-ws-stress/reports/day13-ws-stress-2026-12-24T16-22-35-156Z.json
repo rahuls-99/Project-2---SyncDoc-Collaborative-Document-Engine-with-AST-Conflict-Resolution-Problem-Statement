@@ -1,0 +1,42 @@
+{
+  "startedAt": "2026-12-24T16:22:24.127Z",
+  "target": "ws://100.107.61.66:8080/ws/sync/{docId}",
+  "docId": "DOC-DF42CEFCDF",
+  "clients": 10,
+  "durationMs": 10000,
+  "connected": 0,
+  "unexpectedErrors": 10,
+  "forcedDisconnects": 2,
+  "broadcastsReceived": 0,
+  "counts": {
+    "acquireOk": 0,
+    "heartbeatOk": 0,
+    "mutateOk": 0,
+    "snapshotOk": 0,
+    "conflict409": 0,
+    "otherErrors": 0
+  },
+  "endedAt": "2026-12-24T16:22:35.155Z",
+  "latencyMs": {
+    "all": {
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    },
+    "acquire": {
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    },
+    "heartbeat": {
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    },
+    "mutate": {
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    }
+  }
+}

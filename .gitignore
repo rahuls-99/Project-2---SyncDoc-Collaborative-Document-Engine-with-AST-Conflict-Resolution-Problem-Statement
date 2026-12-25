@@ -5,3 +5,5 @@ backend/logs/# Local backend runtime logs and Maven/IDE artifacts
 backend/logs/
 backend/logs/*.log
 target/*.original
+
+node_modules/

@@ -1,0 +1,39 @@
+{
+  "startedAt": "2026-12-25T15:46:56.441Z",
+  "target": "ws://100.107.61.66:8080/ws/sync/{docId}",
+  "docId": "DOC-7147E897B6",
+  "clients": 10,
+  "durationMs": 15000,
+  "connected": 12,
+  "unexpectedErrors": 0,
+  "forcedDisconnects": 2,
+  "broadcastsReceived": 572,
+  "handshakeRejections": {},
+  "counts": {
+    "subscribeOk": 258,
+    "acquireOk": 30,
+    "heartbeatOk": 0,
+    "releaseOk": 0,
+    "conflict409": 246,
+    "unknownAction": 0,
+    "otherErrors": 0
+  },
+  "endedAt": "2026-12-25T15:47:12.468Z",
+  "latencyMs": {
+    "all": {
+      "p50": 2.98,
+      "p95": 18.62,
+      "p99": 38.96
+    },
+    "acquire": {
+      "p50": 2.98,
+      "p95": 18.62,
+      "p99": 38.96
+    },
+    "heartbeat": {
+      "p50": 0,
+      "p95": 0,
+      "p99": 0
+    }
+  }
+}
