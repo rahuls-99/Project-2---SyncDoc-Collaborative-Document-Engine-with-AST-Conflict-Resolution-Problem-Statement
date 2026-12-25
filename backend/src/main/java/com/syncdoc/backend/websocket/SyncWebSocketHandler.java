@@ -1,5 +1,4 @@
 package com.syncdoc.backend.websocket;
-
 import com.syncdoc.backend.lock.LockConflictException;
 import java.util.Base64;
 import com.syncdoc.backend.service.BlockLockService;
@@ -11,45 +10,43 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-
 @Component
 public class SyncWebSocketHandler extends TextWebSocketHandler {
-
     private final BlockLockService lockService;
     private final LockSessionRegistry sessionRegistry;
     private final LockEventBroadcaster broadcaster;
+    private final YjsStateStore yjsStateStore;
     private final ObjectMapper objectMapper;
-
     public SyncWebSocketHandler(
             BlockLockService lockService,
             LockSessionRegistry sessionRegistry,
             LockEventBroadcaster broadcaster,
+            YjsStateStore yjsStateStore,
             ObjectMapper objectMapper
     ) {
         this.lockService = lockService;
         this.sessionRegistry = sessionRegistry;
         this.broadcaster = broadcaster;
+        this.yjsStateStore = yjsStateStore;
         this.objectMapper = objectMapper;
     }
-
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
         String userId = extractAuthenticatedUserId(session);
         sessionRegistry.register(session, userId);
     }
-
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
         JsonNode root = objectMapper.readTree(message.getPayload());
         String action = root.path("action").asText();
         String userId = sessionRegistry.userIdFor(session.getId());
-
         try {
             switch (action) {
                 case "SUBSCRIBE_DOC", "RESYNC_REQUEST" -> {
                     String docId = root.path("documentId").asText();
                     sessionRegistry.subscribe(docId, session.getId());
                     broadcaster.sendSnapshot(session.getId(), docId, lockService.getSnapshot(docId));
+                    broadcaster.sendYjsSnapshot(session.getId(), docId, yjsStateStore);
                 }
                 case "LOCK_ACQUIRE", "LOCK_RENEW" -> {
                     boolean allowTakeover = root.path("allowSameUserTabTakeover").asBoolean(false);
@@ -104,6 +101,7 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
                         break;
                     }
                     sessionRegistry.subscribe(docId, session.getId());
+                    yjsStateStore.append(docId, blockId, updateBase64, clientId, userId);
                     broadcaster.broadcastYjsUpdate(
                             docId,
                             blockId,
@@ -124,21 +122,18 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
             }
         }
     }
-
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         String sessionId = session.getId();
         lockService.releaseLocksForSession(sessionId, "WS_DISCONNECT_" + status.getCode());
         sessionRegistry.unregister(sessionId);
     }
-
     @Override
     public void handleTransportError(WebSocketSession session, @Nullable Throwable exception) {
         String sessionId = session.getId();
         lockService.releaseLocksForSession(sessionId, "WS_TRANSPORT_ERROR");
         sessionRegistry.unregister(sessionId);
     }
-
     private String extractAuthenticatedUserId(WebSocketSession session) {
         Object attr = session.getAttributes().get("userId");
         if (attr != null) {
