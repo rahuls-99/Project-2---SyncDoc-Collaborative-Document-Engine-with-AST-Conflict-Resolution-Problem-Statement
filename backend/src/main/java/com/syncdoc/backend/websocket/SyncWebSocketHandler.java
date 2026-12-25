@@ -1,6 +1,7 @@
 package com.syncdoc.backend.websocket;
 
 import com.syncdoc.backend.lock.LockConflictException;
+import java.util.Base64;
 import com.syncdoc.backend.service.BlockLockService;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
@@ -67,6 +68,51 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
                         session.getId(),
                         root.path("lockToken").asText()
                 );
+                case "YJS_UPDATE" -> {
+                    String docId = root.path("documentId").asText("");
+                    String updateBase64 = root.path("updateBase64").asText("");
+                    String blockId = root.path("blockId").asText("");
+                    String clientId = root.path("clientId").asText("");
+                    if (docId.isBlank() || updateBase64.isBlank()) {
+                        broadcaster.sendConflict(
+                                session.getId(),
+                                "INVALID_YJS_PAYLOAD",
+                                "documentId and updateBase64 are required",
+                                null
+                        );
+                        break;
+                    }
+                    byte[] decoded;
+                    try {
+                        decoded = Base64.getDecoder().decode(updateBase64);
+                    } catch (IllegalArgumentException ex) {
+                        broadcaster.sendConflict(
+                                session.getId(),
+                                "INVALID_BASE64",
+                                "updateBase64 must be valid Base64",
+                                null
+                        );
+                        break;
+                    }
+                    if (decoded.length > 262_144) {
+                        broadcaster.sendConflict(
+                                session.getId(),
+                                "PAYLOAD_TOO_LARGE",
+                                "Yjs update exceeds maximum allowed size",
+                                null
+                        );
+                        break;
+                    }
+                    sessionRegistry.subscribe(docId, session.getId());
+                    broadcaster.broadcastYjsUpdate(
+                            docId,
+                            blockId,
+                            updateBase64,
+                            clientId,
+                            userId,
+                            session.getId()
+                    );
+                }
                 case "LOCK_RELEASE" -> lockService.releaseLocksForSession(session.getId(), "EXPLICIT_RELEASE");
                 default -> broadcaster.sendConflict(session.getId(), "UNKNOWN_ACTION", "Unsupported WS action", null);
             }

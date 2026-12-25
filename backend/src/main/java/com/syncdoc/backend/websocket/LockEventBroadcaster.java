@@ -21,7 +21,28 @@ public class LockEventBroadcaster {
         this.objectMapper = objectMapper;
     }
 
-    public void broadcast(LockBroadcastEvent event) {
+    public void broadcastYjsUpdate(
+            String documentId,
+            String blockId,
+            String updateBase64,
+            String clientId,
+            String actorUserId,
+            String excludeSessionId
+    ) {
+        String payload = toJson(Map.of(
+                "type", "YJS_UPDATE",
+                "documentId", documentId,
+                "blockId", blockId == null ? "" : blockId,
+                "updateBase64", updateBase64,
+                "clientId", clientId == null ? "" : clientId,
+                "actorUserId", actorUserId == null ? "anonymous" : actorUserId
+        ));
+        for (String sessionId : sessionRegistry.subscribers(documentId)) {
+            if (!sessionId.equals(excludeSessionId)) {
+                sendSafe(sessionId, payload);
+            }
+        }
+    }    public void broadcast(LockBroadcastEvent event) {
         String payload = toJson(Map.of("type", "LOCK_EVENT", "event", event));
         for (String sessionId : sessionRegistry.subscribers(event.documentId())) {
             sendSafe(sessionId, payload);
