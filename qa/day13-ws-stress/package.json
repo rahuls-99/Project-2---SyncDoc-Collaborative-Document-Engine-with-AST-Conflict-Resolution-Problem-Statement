@@ -1,0 +1,12 @@
+{
+  "name": "syncdoc-day13-ws-stress",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "stress": "node stress-locks.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
