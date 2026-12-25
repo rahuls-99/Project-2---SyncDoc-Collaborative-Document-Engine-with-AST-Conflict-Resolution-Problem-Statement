@@ -62,7 +62,7 @@ public class LockEventBroadcaster {
         sendSafe(sessionId, payload);
     }
     public void sendYjsSnapshot(String sessionId, String documentId, YjsStateStore yjsStateStore) {
-        String payload = toJson(yjsStateStore.snapshotPayload(documentId));
+        String payload = toJson(yjsStateStore.snapshotPayload(documentId, sessionId));
         sendSafe(sessionId, payload);
     }
     private void sendSafe(String sessionId, String json) {

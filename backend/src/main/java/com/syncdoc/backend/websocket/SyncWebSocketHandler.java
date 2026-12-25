@@ -126,12 +126,14 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         String sessionId = session.getId();
         lockService.releaseLocksForSession(sessionId, "WS_DISCONNECT_" + status.getCode());
+        yjsStateStore.releaseInitializerForSession(sessionId);
         sessionRegistry.unregister(sessionId);
     }
     @Override
     public void handleTransportError(WebSocketSession session, @Nullable Throwable exception) {
         String sessionId = session.getId();
         lockService.releaseLocksForSession(sessionId, "WS_TRANSPORT_ERROR");
+        yjsStateStore.releaseInitializerForSession(sessionId);
         sessionRegistry.unregister(sessionId);
     }
     private String extractAuthenticatedUserId(WebSocketSession session) {
