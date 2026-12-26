@@ -2,6 +2,7 @@ package com.syncdoc.backend.websocket;
 
 import com.syncdoc.backend.lock.LockConflictException;
 import com.syncdoc.backend.service.BlockLockService;
+import java.util.Base64;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
@@ -17,24 +18,26 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
     private final BlockLockService lockService;
     private final LockSessionRegistry sessionRegistry;
     private final LockEventBroadcaster broadcaster;
+    private final YjsStateStore yjsStateStore;
     private final ObjectMapper objectMapper;
 
     public SyncWebSocketHandler(
             BlockLockService lockService,
             LockSessionRegistry sessionRegistry,
             LockEventBroadcaster broadcaster,
+            YjsStateStore yjsStateStore,
             ObjectMapper objectMapper
     ) {
         this.lockService = lockService;
         this.sessionRegistry = sessionRegistry;
         this.broadcaster = broadcaster;
+        this.yjsStateStore = yjsStateStore;
         this.objectMapper = objectMapper;
     }
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
-        String userId = extractAuthenticatedUserId(session);
-        sessionRegistry.register(session, userId);
+        sessionRegistry.register(session, extractAuthenticatedUserId(session));
     }
 
     @Override
@@ -49,17 +52,15 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
                     String docId = root.path("documentId").asText();
                     sessionRegistry.subscribe(docId, session.getId());
                     broadcaster.sendSnapshot(session.getId(), docId, lockService.getSnapshot(docId));
+                    broadcaster.sendYjsSnapshot(session.getId(), docId, yjsStateStore);
                 }
-                case "LOCK_ACQUIRE", "LOCK_RENEW" -> {
-                    boolean allowTakeover = root.path("allowSameUserTabTakeover").asBoolean(false);
-                    lockService.acquireLock(
-                            root.path("documentId").asText(),
-                            root.path("blockId").asText(),
-                            userId,
-                            session.getId(),
-                            allowTakeover
-                    );
-                }
+                case "LOCK_ACQUIRE", "LOCK_RENEW" -> lockService.acquireLock(
+                        root.path("documentId").asText(),
+                        root.path("blockId").asText(),
+                        userId,
+                        session.getId(),
+                        root.path("allowSameUserTabTakeover").asBoolean(false)
+                );
                 case "LOCK_HEARTBEAT" -> lockService.heartbeatRenew(
                         root.path("documentId").asText(),
                         root.path("blockId").asText(),
@@ -67,6 +68,31 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
                         session.getId(),
                         root.path("lockToken").asText()
                 );
+                case "YJS_UPDATE" -> {
+                    String docId = root.path("documentId").asText("");
+                    String updateBase64 = root.path("updateBase64").asText("");
+                    String blockId = root.path("blockId").asText("");
+                    String clientId = root.path("clientId").asText("");
+
+                    if (docId.isBlank() || updateBase64.isBlank()) {
+                        broadcaster.sendConflict(session.getId(), "INVALID_YJS_PAYLOAD", "documentId and updateBase64 are required", null);
+                        break;
+                    }
+                    byte[] decoded;
+                    try {
+                        decoded = Base64.getDecoder().decode(updateBase64);
+                    } catch (IllegalArgumentException ex) {
+                        broadcaster.sendConflict(session.getId(), "INVALID_BASE64", "updateBase64 must be valid Base64", null);
+                        break;
+                    }
+                    if (decoded.length > 262_144) {
+                        broadcaster.sendConflict(session.getId(), "PAYLOAD_TOO_LARGE", "Yjs update exceeds maximum allowed size", null);
+                        break;
+                    }
+                    sessionRegistry.subscribe(docId, session.getId());
+                    yjsStateStore.append(docId, blockId, updateBase64, clientId, userId);
+                    broadcaster.broadcastYjsUpdate(docId, blockId, updateBase64, clientId, userId, session.getId());
+                }
                 case "LOCK_RELEASE" -> lockService.releaseLocksForSession(session.getId(), "EXPLICIT_RELEASE");
                 default -> broadcaster.sendConflict(session.getId(), "UNKNOWN_ACTION", "Unsupported WS action", null);
             }
@@ -83,6 +109,7 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         String sessionId = session.getId();
         lockService.releaseLocksForSession(sessionId, "WS_DISCONNECT_" + status.getCode());
+        yjsStateStore.releaseInitializerForSession(sessionId);
         sessionRegistry.unregister(sessionId);
     }
 
@@ -90,6 +117,7 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
     public void handleTransportError(WebSocketSession session, @Nullable Throwable exception) {
         String sessionId = session.getId();
         lockService.releaseLocksForSession(sessionId, "WS_TRANSPORT_ERROR");
+        yjsStateStore.releaseInitializerForSession(sessionId);
         sessionRegistry.unregister(sessionId);
     }
 
