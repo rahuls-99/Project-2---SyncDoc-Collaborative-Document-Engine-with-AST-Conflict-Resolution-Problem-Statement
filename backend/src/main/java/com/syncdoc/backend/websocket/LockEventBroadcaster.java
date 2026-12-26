@@ -1,5 +1,4 @@
 package com.syncdoc.backend.websocket;
-
 import com.syncdoc.backend.lock.LockBroadcastEvent;
 import com.syncdoc.backend.lock.LockEntry;
 import java.util.List;
@@ -8,18 +7,14 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import tools.jackson.databind.ObjectMapper;
-
 @Component
 public class LockEventBroadcaster {
-
     private final LockSessionRegistry sessionRegistry;
     private final ObjectMapper objectMapper;
-
     public LockEventBroadcaster(LockSessionRegistry sessionRegistry, ObjectMapper objectMapper) {
         this.sessionRegistry = sessionRegistry;
         this.objectMapper = objectMapper;
     }
-
     public void broadcastYjsUpdate(
             String documentId,
             String blockId,
@@ -42,14 +37,23 @@ public class LockEventBroadcaster {
             }
         }
     }
-
+    public void broadcastDocumentUpdated(String documentId, long revision, String updatedBy) {
+        String payload = toJson(Map.of(
+                "type", "DOC_UPDATED",
+                "documentId", documentId,
+                "revision", revision,
+                "updatedBy", updatedBy == null ? "" : updatedBy
+        ));
+        for (String sessionId : sessionRegistry.subscribers(documentId)) {
+            sendSafe(sessionId, payload);
+        }
+    }
     public void broadcast(LockBroadcastEvent event) {
         String payload = toJson(Map.of("type", "LOCK_EVENT", "event", event));
         for (String sessionId : sessionRegistry.subscribers(event.documentId())) {
             sendSafe(sessionId, payload);
         }
     }
-
     public void sendSnapshot(String sessionId, String documentId, List<LockEntry> locks) {
         sendSafe(sessionId, toJson(Map.of(
                 "type", "LOCK_SNAPSHOT",
@@ -57,7 +61,6 @@ public class LockEventBroadcaster {
                 "locks", locks
         )));
     }
-
     public void sendConflict(String sessionId, String code, String message, LockEntry currentLock) {
         sendSafe(sessionId, toJson(Map.of(
                 "type", "LOCK_CONFLICT",
@@ -67,11 +70,9 @@ public class LockEventBroadcaster {
                 "currentLock", currentLock
         )));
     }
-
     public void sendYjsSnapshot(String sessionId, String documentId, YjsStateStore yjsStateStore) {
         sendSafe(sessionId, toJson(yjsStateStore.snapshotPayload(documentId, sessionId)));
     }
-
     private void sendSafe(String sessionId, String json) {
         WebSocketSession session = sessionRegistry.session(sessionId);
         if (session != null && session.isOpen()) {
@@ -83,7 +84,6 @@ public class LockEventBroadcaster {
             }
         }
     }
-
     private String toJson(Object value) {
         try {
             return objectMapper.writeValueAsString(value);
