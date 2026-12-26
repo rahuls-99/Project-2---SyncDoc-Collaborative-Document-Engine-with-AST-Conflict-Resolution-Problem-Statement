@@ -29,10 +29,6 @@ public class DocumentService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authenticated user not found"));
     }
 
-    private String resolveOwnerUserId(String principalEmail) {
-        return resolveUser(principalEmail).getUserId();
-    }
-
     private boolean isOwner(Document doc, User user) {
         String storedOwner = doc.getOwnerUserId();
         if (storedOwner == null || storedOwner.isBlank()) {
@@ -54,7 +50,7 @@ public class DocumentService {
 
     @Transactional(readOnly = true)
     public List<DocumentResponse> listDocuments(String principalEmail) {
-        String ownerUserId = resolveOwnerUserId(principalEmail);
+        String ownerUserId = resolveUser(principalEmail).getUserId();
         return documentRepository.findByOwnerUserIdOrderByUpdatedAtDesc(ownerUserId)
                 .stream()
                 .map(DocumentResponse::fromEntity)
@@ -63,42 +59,34 @@ public class DocumentService {
 
     @Transactional
     public DocumentResponse createDocument(String principalEmail, CreateDocumentRequest request) {
-        String ownerUserId = resolveOwnerUserId(principalEmail);
-
+        String ownerUserId = resolveUser(principalEmail).getUserId();
         Document doc = new Document();
         doc.setTitle(request.getTitle().trim());
         doc.setContent(request.getContent() != null ? request.getContent() : "");
         doc.setRevision(1L);
         doc.setOwnerUserId(ownerUserId);
-
-        Document saved = documentRepository.save(doc);
-        return DocumentResponse.fromEntity(saved);
+        return DocumentResponse.fromEntity(documentRepository.save(doc));
     }
 
     @Transactional(readOnly = true)
     public DocumentResponse getDocument(String principalEmail, String docId) {
         User user = resolveUser(principalEmail);
-        Document doc = findOwnedDocument(docId, user);
-        return DocumentResponse.fromEntity(doc);
+        return DocumentResponse.fromEntity(findOwnedDocument(docId, user));
     }
 
     @Transactional
     public DocumentResponse updateDocument(String principalEmail, String docId, UpdateDocumentRequest request) {
         User user = resolveUser(principalEmail);
         Document doc = findOwnedDocument(docId, user);
-
         if (request.getTitle() != null && !request.getTitle().isBlank()) {
             doc.setTitle(request.getTitle().trim());
         }
         if (request.getContent() != null) {
             doc.setContent(request.getContent());
         }
-
         long currentRev = doc.getRevision() != null ? doc.getRevision() : 1L;
         doc.setRevision(currentRev + 1L);
-
-        Document updated = documentRepository.save(doc);
-        return DocumentResponse.fromEntity(updated);
+        return DocumentResponse.fromEntity(documentRepository.save(doc));
     }
 
     @Transactional

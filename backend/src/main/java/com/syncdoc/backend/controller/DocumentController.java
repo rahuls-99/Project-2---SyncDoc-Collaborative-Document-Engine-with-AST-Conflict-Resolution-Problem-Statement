@@ -5,6 +5,7 @@ import com.syncdoc.backend.dto.DocumentResponse;
 import com.syncdoc.backend.dto.UpdateDocumentRequest;
 import com.syncdoc.backend.service.DocumentService;
 import jakarta.validation.Valid;
+import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -16,8 +17,6 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-
-import java.util.List;
 
 @RestController
 @RequestMapping("/api/documents")
@@ -38,8 +37,8 @@ public class DocumentController {
     public ResponseEntity<DocumentResponse> createDocument(
             Authentication authentication,
             @Valid @RequestBody CreateDocumentRequest request) {
-        DocumentResponse created = documentService.createDocument(authentication.getName(), request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(documentService.createDocument(authentication.getName(), request));
     }
 
     @GetMapping("/{docId}")
