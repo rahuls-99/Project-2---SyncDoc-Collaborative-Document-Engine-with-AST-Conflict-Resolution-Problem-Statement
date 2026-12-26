@@ -1,0 +1,1098 @@
+import BlockLockIndicator from '../components/BlockLockIndicator';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import MemoizedEditorBlock from '../components/MemoizedEditorBlock';
+import { connectDocumentSync, type SyncStatus, type PresenceMetadata, type YjsSnapshot } from '../sync/webSocketSync';
+import { useParams } from 'react-router-dom';
+import hljs from 'highlight.js/lib/core';
+import javascript from 'highlight.js/lib/languages/javascript';
+import typescript from 'highlight.js/lib/languages/typescript';
+import java from 'highlight.js/lib/languages/java';
+import python from 'highlight.js/lib/languages/python';
+import sql from 'highlight.js/lib/languages/sql';
+import json from 'highlight.js/lib/languages/json';
+import bash from 'highlight.js/lib/languages/bash';
+import html from 'highlight.js/lib/languages/xml';
+import css from 'highlight.js/lib/languages/css';
+import 'highlight.js/styles/github-dark.css';
+
+hljs.registerLanguage('javascript', javascript);
+hljs.registerLanguage('typescript', typescript);
+hljs.registerLanguage('java', java);
+hljs.registerLanguage('python', python);
+hljs.registerLanguage('sql', sql);
+hljs.registerLanguage('json', json);
+hljs.registerLanguage('bash', bash);
+hljs.registerLanguage('html', html);
+hljs.registerLanguage('xml', html);
+hljs.registerLanguage('css', css);
+
+import documentService from '../services/documentService';
+import { useEditor } from '../context/EditorContext';
+
+import {
+  getYDoc,
+  hydrateYDocFromAST,
+  type ASTNode as YjsASTNode,
+  REMOTE_UPDATE_ORIGIN,
+  getDocumentBlocks,
+  getASTFromYDoc,
+  updateBlockText,
+  addParagraph,
+  addHeading,
+  addBlockAfter,
+  splitBlockAt,
+  mergeWithPreviousParagraph,
+  deleteBlock,
+  moveBlock,
+  updateBlockType,
+  updateBlockLevel,
+  addCodeBlock,
+  updateBlockLanguage,
+  addBulletList,
+  addListItem,
+  updateListItem,
+  deleteListItem,
+  type ListItem,
+} from '../sync/yDocManager';
+
+function EditorPage() {
+  const { docId } = useParams<{ docId: string }>();
+const [isLocalDemo, setIsLocalDemo] = useState(false);
+const [documentRevision, setDocumentRevision] = useState<number | null>(null);
+
+  const {
+    setActiveDocId,
+    title,
+    setTitle,
+    blocks,
+    setBlocks,
+    loading,
+    setLoading,
+    saving,
+    setSaving,
+    error,
+    setError,
+    message,
+    setMessage,
+  } = useEditor();
+
+  const [draggedBlockId, setDraggedBlockId] = useState<string | null>(null);
+  const draggedBlockIdRef = useRef(draggedBlockId);
+  draggedBlockIdRef.current = draggedBlockId;
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('disconnected');
+  const [isBrowserOnline, setIsBrowserOnline] = useState(navigator.onLine);
+
+  useEffect(() => {
+    const handleOnline = () => setIsBrowserOnline(true);
+    const handleOffline = () => setIsBrowserOnline(false);
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+  const [presence, setPresence] = useState<PresenceMetadata[]>([]);
+const [previewLockedBlocks, setPreviewLockedBlocks] = useState<Set<string>>(new Set());
+
+const togglePreviewLock = (blockId: string) => {
+  setPreviewLockedBlocks((previous) => {
+    const next = new Set(previous);
+
+    if (next.has(blockId)) {
+      next.delete(blockId);
+    } else {
+      next.add(blockId);
+    }
+
+    return next;
+  });
+};
+  const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: number; direction: 'forward' | 'backward' | 'none' } | null>(null);
+
+  useEffect(() => {
+    if (!docId) {
+      setError('Document ID is missing.');
+      setLoading(false);
+      return;
+    }
+
+    let active = true;
+
+    setActiveDocId(docId);
+    setLoading(true);
+    setError('');
+    setMessage('');
+    setIsLocalDemo(false);
+    setDocumentRevision(null);
+
+    const ydoc = getYDoc(docId);
+
+    const cleanup = connectDocumentSync(docId, ydoc, 0, {
+      onStatusChange: (status) => {
+        if (!active) return;
+
+        setSyncStatus(status);
+
+        if (status !== 'synced') {
+          setPresence([]);
+        }
+
+        if (status === 'error') {
+          setLoading(false);
+        }
+      },
+
+      onPresence: (users) => {
+        if (active) setPresence(users);
+      },
+
+      onError: (errorMessage) => {
+        if (!active) return;
+
+        setError(errorMessage);
+        setLoading(false);
+      },
+
+      onDocumentUpdated: async () => {
+        if (!active) return;
+
+        try {
+          const document = await documentService.getDocument(docId);
+
+          if (!active) return;
+
+          if (!document.ast) {
+            throw new Error('The updated document response does not contain an AST.');
+          }
+
+          hydrateYDocFromAST(
+            ydoc,
+            document.ast as YjsASTNode,
+            true,
+          );
+
+          setTitle(document.title);
+          setDocumentRevision(document.revision);
+          setBlocks(getDocumentBlocks(ydoc));
+          setMessage('Document updated from another tab.');
+          setError('');
+        } catch (error) {
+          if (!active) return;
+
+          setError(
+            error instanceof Error
+              ? error.message
+              : 'Unable to refresh the updated document.',
+          );
+        }
+      },
+      onSnapshot: async (snapshot: YjsSnapshot) => {
+        if (!active) return;
+
+        try {
+          const document = await documentService.getDocument(docId);
+
+          if (!active) return;
+
+          if (!document.ast) {
+            throw new Error('The server response does not contain a document AST.');
+          }
+
+          setTitle(document.title);
+          setDocumentRevision(document.revision);
+
+          if (!snapshot.initialized && snapshot.shouldInitialize) {
+            hydrateYDocFromAST(
+              ydoc,
+              document.ast as YjsASTNode,
+            );
+
+            setMessage('Document initialized. Live synchronization is active.');
+          } else if (!snapshot.initialized && !snapshot.shouldInitialize) {
+            setMessage('Waiting for the elected tab to initialize the document.');
+          } else {
+            setMessage('Document synchronized successfully.');
+          }
+
+          setBlocks(getDocumentBlocks(ydoc));
+          setLoading(false);
+
+          console.log('[SyncDoc] Snapshot initialization decision:', {
+            initialized: snapshot.initialized,
+            shouldInitialize: snapshot.shouldInitialize,
+            latestSequence: snapshot.latestSequence,
+          });
+        } catch (error) {
+          if (!active) return;
+
+          setError(
+            error instanceof Error
+              ? error.message
+              : 'Unable to load the document after synchronization.',
+          );
+
+          setLoading(false);
+        }
+      },
+    });
+
+    return () => {
+      active = false;
+      cleanup();
+    };
+  }, [
+    docId,
+    setActiveDocId,
+    setTitle,
+    setBlocks,
+    setLoading,
+    setError,
+    setMessage,
+  ]);
+  useEffect(() => {
+    if (!docId || isLocalDemo) return;
+
+    const ydoc = getYDoc(docId);
+
+    const handleRemoteUpdate = (_update: Uint8Array, origin: unknown) => {
+      if (origin !== REMOTE_UPDATE_ORIGIN) return;
+
+      const activeElement = document.activeElement;
+
+      if (activeElement instanceof HTMLTextAreaElement && activeElement.id) {
+        pendingEditorSelectionRef.current = {
+          id: activeElement.id,
+          start: activeElement.selectionStart,
+          end: activeElement.selectionEnd,
+          direction: activeElement.selectionDirection,
+        };
+      }
+
+      setBlocks(getDocumentBlocks(ydoc));
+    };
+
+    ydoc.on('update', handleRemoteUpdate);
+
+    return () => {
+      ydoc.off('update', handleRemoteUpdate);
+    };
+  }, [docId, isLocalDemo, setBlocks]);
+
+  useLayoutEffect(() => {
+    const selection = pendingEditorSelectionRef.current;
+    if (!selection) return;
+
+    const editor = document.getElementById(selection.id);
+
+    if (editor instanceof HTMLTextAreaElement) {
+      editor.focus();
+      const length = editor.value.length;
+      editor.setSelectionRange(
+        Math.min(selection.start, length),
+        Math.min(selection.end, length),
+        selection.direction,
+      );
+    }
+
+    pendingEditorSelectionRef.current = null;
+  }, [blocks]);
+
+  const refreshBlocks = useCallback(() => {
+    if (!docId) return;
+
+    setBlocks(getDocumentBlocks(getYDoc(docId)));
+    setMessage('');
+    setError('');
+  }, [docId]);
+
+  const handleBlockChange = useCallback((blockId: string, text: string) => {
+    if (!docId) return;
+
+    updateBlockText(getYDoc(docId), blockId, text);
+    setBlocks(getDocumentBlocks(getYDoc(docId)));
+    setMessage('');
+  }, [docId]);
+
+function handleAddParagraph() {
+  if (!docId) return;
+
+  try {
+    const ydoc = getYDoc(docId);
+    addParagraph(ydoc);
+
+    const updatedBlocks = getDocumentBlocks(ydoc);
+    setBlocks(updatedBlocks);
+
+    setMessage(`Paragraph added. Total blocks: ${updatedBlocks.length}`);
+    setError('');
+  } catch (error) {
+    console.error('Failed to add paragraph:', error);
+    setError('Could not add paragraph.');
+  }
+}
+
+  const handleAddHeading = useCallback(() => {
+    if (!docId) return;
+    addHeading(getYDoc(docId), 2);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleAddCodeBlock = useCallback(() => {
+    if (!docId) return;
+    addCodeBlock(getYDoc(docId), 'javascript');
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleAddBulletList = useCallback(() => {
+    if (!docId) return;
+    addBulletList(getYDoc(docId));
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleAddBlockAfter = useCallback((blockId: string) => {
+    if (!docId) return;
+    addBlockAfter(getYDoc(docId), blockId, 'paragraph');
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleHeadingLevelChange = useCallback((blockId: string, level: number) => {
+    if (!docId) return;
+    updateBlockLevel(getYDoc(docId), blockId, level);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleLanguageChange = useCallback((blockId: string, language: string) => {
+    if (!docId) return;
+    updateBlockLanguage(getYDoc(docId), blockId, language);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleAddListItem = useCallback((blockId: string) => {
+    if (!docId) return;
+    addListItem(getYDoc(docId), blockId);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleListItemChange = useCallback((blockId: string, itemId: string, text: string) => {
+    if (!docId) return;
+    updateListItem(getYDoc(docId), blockId, itemId, text);
+    setBlocks(getDocumentBlocks(getYDoc(docId)));
+    setMessage('');
+  }, [docId]);
+
+  const handleListItemBackspace = useCallback((blockId: string, itemId: string, items: ListItem[]) => {
+    if (!docId) return;
+    const ydoc = getYDoc(docId);
+
+    if (items.length > 1) {
+      deleteListItem(ydoc, blockId, itemId);
+    } else {
+      updateBlockType(ydoc, blockId, 'paragraph');
+      updateBlockText(ydoc, blockId, '');
+    }
+
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleDeleteBlock = useCallback((blockId: string) => {
+    if (!docId) return;
+    deleteBlock(getYDoc(docId), blockId);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleMoveBlock = useCallback((blockId: string, direction: -1 | 1) => {
+    if (!docId) return;
+    moveBlock(getYDoc(docId), blockId, direction);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleDragStart = useCallback((blockId: string) => {
+    setDraggedBlockId(blockId);
+  }, []);
+
+  const handleDragOver = useCallback((event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+  }, []);
+
+  const handleDrop = useCallback((targetBlockId: string) => {
+    const currentDraggedBlockId = draggedBlockIdRef.current;
+
+    if (!docId || !currentDraggedBlockId || currentDraggedBlockId === targetBlockId) {
+      setDraggedBlockId(null);
+      return;
+    }
+
+    const ydoc = getYDoc(docId);
+    const currentBlocks = getDocumentBlocks(ydoc);
+    const fromIndex = currentBlocks.findIndex(
+      (block) => block.id === currentDraggedBlockId,
+    );
+    const toIndex = currentBlocks.findIndex(
+      (block) => block.id === targetBlockId,
+    );
+
+    if (fromIndex !== -1 && toIndex !== -1) {
+      const direction: -1 | 1 = fromIndex < toIndex ? 1 : -1;
+
+      for (let step = 0; step < Math.abs(toIndex - fromIndex); step += 1) {
+        moveBlock(ydoc, currentDraggedBlockId, direction);
+      }
+
+      refreshBlocks();
+    }
+
+    setDraggedBlockId(null);
+  }, [docId, refreshBlocks]);
+  const handleBlockTypeChange = useCallback((blockId: string, type: string) => {
+    if (!docId) return;
+    updateBlockType(getYDoc(docId), blockId, type, 2);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const getHighlightedCode = useCallback((code: string, language: string) => {
+    if (!code) return '';
+
+    if (hljs.getLanguage(language)) {
+      return hljs.highlight(code, { language }).value;
+    }
+
+    return hljs.highlightAuto(code).value;
+  }, []);
+
+  async function handleSave() {
+    if (!docId) return;
+
+    try {
+      setSaving(true);
+      setError('');
+      setMessage('');
+
+      const ast = getASTFromYDoc(getYDoc(docId));
+      const savedDocument = await documentService.updateDocument(docId, title, ast);
+      setDocumentRevision(savedDocument.revision);
+
+      setMessage('Document saved successfully.');
+    } catch (err) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+
+      if (status === 409) {
+        setError(
+          'This document has changed since you opened it. Your local edits are preserved. Please refresh and retry.',
+        );
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to save the document.',
+        );
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+   function renderNestedBlocks(children: unknown[]) {
+    const nestedBlocks = (Array.isArray(children) ? children : [])
+      .filter((child) => child && typeof child === 'object')
+      .map((child) => {
+        const candidate = child as Record<string, unknown>;
+
+        return {
+          id:
+            typeof candidate.id === 'string'
+              ? candidate.id
+              : `nested-${Math.random().toString(36).slice(2)}`,
+          type:
+            typeof candidate.type === 'string'
+              ? candidate.type
+              : 'paragraph',
+          text:
+            typeof candidate.text === 'string'
+              ? candidate.text
+              : typeof candidate.content === 'string'
+                ? candidate.content
+                : typeof candidate.code === 'string'
+                  ? candidate.code
+                  : '',
+          language:
+            typeof candidate.language === 'string'
+              ? candidate.language
+              : 'javascript',
+          level:
+            typeof candidate.level === 'number'
+              ? candidate.level
+              : 1,
+          children: Array.isArray(candidate.children)
+            ? candidate.children
+            : [],
+        };
+      });
+
+    return nestedBlocks.map((nested, index) => {
+      const isList =
+        nested.type === 'list' || nested.type === 'bullet_list';
+
+      const content = (
+        <textarea
+          id={`block-${nested.id}`}
+          value={nested.text}
+          onChange={(event) =>
+            handleBlockChange(nested.id, event.target.value)
+          }
+          rows={nested.type === 'code_block' ? 5 : 2}
+          aria-label={`${nested.type} content`}
+          style={{
+            width: '100%',
+            fontFamily:
+              nested.type === 'code_block' ? 'monospace' : 'inherit',
+          }}
+        />
+      );
+
+      return (
+        <div
+          key={nested.id}
+          style={{
+            marginLeft: '24px',
+            marginTop: '12px',
+            padding: '12px',
+            borderLeft: '3px solid #888',
+          }}
+        >
+          {isList ? (
+            <>
+              <h4>List</h4>
+              <ul>
+                {renderNestedBlocks(nested.children)}
+              </ul>
+            </>
+          ) : nested.type === 'list_item' ? (
+            <li>
+              {content}
+              {renderNestedBlocks(nested.children)}
+            </li>
+          ) : nested.type === 'heading' ? (
+            <>
+              <h3>Heading</h3>
+              {content}
+            </>
+          ) : nested.type === 'code_block' ? (
+            <>
+              <h4>Code Block ({nested.language})</h4>
+              {content}
+            </>
+          ) : nested.type === 'quote' ? (
+            <blockquote>
+              {content}
+              {renderNestedBlocks(nested.children)}
+            </blockquote>
+          ) : (
+            <>
+              <h4>{nested.type}</h4>
+              {content}
+              {renderNestedBlocks(nested.children)}
+            </>
+          )}
+
+          {!isList && (
+            <div>
+              <button
+                type="button"
+                onClick={() => handleMoveBlock(nested.id, -1)}
+                disabled={index === 0}
+              >
+                Move Up
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleMoveBlock(nested.id, 1)}
+                disabled={index === nestedBlocks.length - 1}
+              >
+                Move Down
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleDeleteBlock(nested.id)}
+              >
+                Delete Block
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleAddBlockAfter(nested.id)}
+              >
+                Add Paragraph Below
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    });
+  }
+  return (
+    <main>
+      <h1>Document Editor</h1>
+      {(!isBrowserOnline || syncStatus === 'reconnecting') && (
+        <div
+          role="alert"
+          style={{
+            padding: '10px 14px',
+            margin: '12px 0',
+            borderRadius: '6px',
+            backgroundColor: '#fff4e5',
+            color: '#8a4b08',
+            border: '1px solid #f5c26b',
+          }}
+        >
+          Connection lost — blocks are read-only while reconnecting.
+        </div>
+      )}
+      {isBrowserOnline && syncStatus === 'synced' && (
+        <p role="status">Connection restored. Document is synced.</p>
+      )}
+      <p role="status">Synchronization: {isLocalDemo ? 'Local only' : syncStatus}</p>
+      {presence.length > 0 && (
+        <div
+          role="status"
+          aria-label="Online users"
+          style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}
+        >
+          <span>Online:</span>
+          {presence.slice(0, 4).map((user, index) => {
+            const name = user.fullName || user.userName || user.email || user.userId || 'User';
+            const initials = name
+              .split(/[\s@._-]+/)
+              .filter(Boolean)
+              .slice(0, 2)
+              .map((part) => part[0].toUpperCase())
+              .join('');
+
+            return (
+              <span
+                key={user.sessionId || user.userId || user.email || `${name}-${index}`}
+                title={name}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: '30px',
+                  height: '30px',
+                  borderRadius: '50%',
+                  background: user.color || '#52647a',
+                  color: '#fff',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                {initials}
+              </span>
+            );
+          })}
+          {presence.length > 4 && <span>+{presence.length - 4}</span>}
+        </div>
+      )}
+{isLocalDemo && (
+  <p role="status">Local Demo Mode - changes are temporary and will not be saved.</p>
+)}
+      <p>Document ID: {docId}</p>
+
+      {loading && <p>Loading document...</p>}
+      {error && <p role="alert">{error}</p>}
+      {message && <p role="status">{message}</p>}
+
+      {!loading && (
+        <section>
+          <label htmlFor="document-title">Document title</label>
+          <p>Revision: {documentRevision ?? "Not available"}</p>
+          <input
+            id="document-title"
+            value={title}
+            onChange={(event) => {
+              setTitle(event.target.value);
+              setMessage('');
+            }}
+          />
+
+          <h2>Document Content</h2>
+
+          <div>
+            <button type="button" onClick={handleAddHeading}>
+              Add Heading
+            </button>
+
+           <button
+  type="button"
+  onClick={() => {
+    console.log('Toolbar Add Paragraph clicked');
+    handleAddParagraph();
+  }}
+>
+  Add Paragraph
+</button>
+
+            <button type="button" onClick={handleAddCodeBlock}>
+              Insert Code Block
+            </button>
+
+            <button type="button" onClick={handleAddBulletList}>
+              Insert Bullet List
+            </button>
+          </div>
+
+          {blocks.length === 0 ? (
+            <p>This document has no content blocks yet.</p>
+          ) : (
+            blocks.map((block, index) => {
+              const listItems = (block.children ?? []) as ListItem[];
+              const language = block.language ?? 'javascript';
+      const isPreviewLocked = previewLockedBlocks.has(block.id);
+
+              return (
+                <MemoizedEditorBlock
+                  key={block.id}
+                  block={block}
+                  index={index}
+                  isDragged={draggedBlockId === block.id}
+                  isLocked={isPreviewLocked}
+                  docId={docId}
+                >
+                <div
+                  key={block.id}
+                  draggable={!isPreviewLocked}
+                  onDragStart={() => !isPreviewLocked && handleDragStart(block.id)}
+                  onDragOver={isPreviewLocked ? undefined : handleDragOver}
+                  onDrop={() => !isPreviewLocked && handleDrop(block.id)}
+                  onDragEnd={() => setDraggedBlockId(null)}
+                  style={{
+                    opacity: draggedBlockId === block.id ? 0.5 : 1,
+                    border: draggedBlockId === block.id ? '2px dashed #888' : undefined,
+                  }}
+                >
+                  <h3>Block {index + 1}</h3>
+            <button type="button" onClick={() => togglePreviewLock(block.id)}>
+              {isPreviewLocked ? 'Unlock Preview' : 'Lock Preview'}
+            </button>
+            {isPreviewLocked && <BlockLockIndicator lockedBy="Preview User" />}
+            <fieldset style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+
+                  {(block.type === 'paragraph' ||
+                    block.type === 'heading') && (
+                    <>
+                      <label htmlFor={`type-${block.id}`}>
+                        Block type
+                      </label>
+
+                      <select
+                        id={`type-${block.id}`}
+                        value={block.type}
+                        onChange={(event) =>
+                          handleBlockTypeChange(
+                            block.id,
+                            event.target.value,
+                          )
+                        }
+                      >
+                        <option value="paragraph">Paragraph</option>
+                        <option value="heading">Heading</option>
+                      </select>
+                    </>
+                  )}
+
+                  {block.type === 'heading' && (
+                    <>
+                      <label htmlFor={`level-${block.id}`}>
+                        Heading level
+                      </label>
+
+                      <select
+                        id={`level-${block.id}`}
+                        value={block.level ?? 2}
+                        onChange={(event) =>
+                          handleHeadingLevelChange(
+                            block.id,
+                            Number(event.target.value),
+                          )
+                        }
+                      >
+                        <option value={1}>H1</option>
+                        <option value={2}>H2</option>
+                        <option value={3}>H3</option>
+                      </select>
+                    </>
+                  )}
+
+                  {(block.type === 'paragraph' ||
+                    block.type === 'heading') && (
+                    <>
+                      <label htmlFor={`block-${block.id}`}>
+                        {block.type === 'heading'
+                          ? `Heading (Level ${block.level ?? 2})`
+                          : 'Paragraph content'}
+                      </label>
+
+                      <textarea
+                        id={`block-${block.id}`}
+                        value={block.text}
+                        onChange={(event) =>
+                          handleBlockChange(
+                            block.id,
+                            event.target.value,
+                          )
+                        }
+                        onKeyDown={(event) => {
+                          if (!docId) return;
+
+                          if (event.key === 'Enter' && !event.shiftKey) {
+                            event.preventDefault();
+                            const newBlockId = splitBlockAt(
+                              getYDoc(docId),
+                              block.id,
+                              event.currentTarget.selectionStart
+                            );
+                            if (!newBlockId) return;
+
+                            setBlocks(getDocumentBlocks(getYDoc(docId)));
+                            window.requestAnimationFrame(() => {
+                              const editor = document.getElementById(
+                                `block-${newBlockId}`
+                              ) as HTMLTextAreaElement | null;
+                              editor?.focus();
+                              editor?.setSelectionRange(0, 0);
+                            });
+                          }
+
+                          if (
+                            !isPreviewLocked && event.key === 'Backspace' &&
+                            block.type === 'paragraph' &&
+                            event.currentTarget.selectionStart === 0 &&
+                            event.currentTarget.selectionEnd === 0
+                          ) {
+                            const merged = mergeWithPreviousParagraph(
+                              getYDoc(docId),
+                              block.id
+                            );
+                            if (!merged) return;
+
+                            event.preventDefault();
+                            setBlocks(getDocumentBlocks(getYDoc(docId)));
+                            window.requestAnimationFrame(() => {
+                              const editor = document.getElementById(
+                                `block-${merged.blockId}`
+                              ) as HTMLTextAreaElement | null;
+                              editor?.focus();
+                              editor?.setSelectionRange(
+                                merged.cursorOffset,
+                                merged.cursorOffset
+                              );
+                            });
+                          }
+                        }}
+                        rows={block.type === 'heading' ? 2 : 4}
+                      />
+                    </>
+                  )}
+
+                  {block.type === 'code_block' && (
+                    <div>
+                      <label htmlFor={`language-${block.id}`}>
+                        Programming language
+                      </label>
+
+                      <select
+                        id={`language-${block.id}`}
+                        value={language}
+                        onChange={(event) =>
+                          handleLanguageChange(
+                            block.id,
+                            event.target.value,
+                          )
+                        }
+                      >
+                        <option value="javascript">JavaScript</option>
+                        <option value="typescript">TypeScript</option>
+                        <option value="java">Java</option>
+                        <option value="python">Python</option>
+                        <option value="sql">SQL</option>
+                        <option value="json">JSON</option>
+                        <option value="bash">Bash</option>
+                        <option value="html">HTML</option>
+                        <option value="css">CSS</option>
+                        <option value="xml">XML</option>
+                      </select>
+
+                      <label htmlFor={`code-${block.id}`}>
+                        Code editor
+                      </label>
+
+                      <textarea
+                        id={`code-${block.id}`} readOnly={isPreviewLocked}
+                        value={block.text}
+                        onChange={(event) =>
+                          handleBlockChange(
+                            block.id,
+                            event.target.value,
+                          )
+                        }
+                        rows={8}
+                        spellCheck={false}
+                        placeholder="Write your code here..."
+                        style={{
+                          width: '100%',
+                          fontFamily: 'monospace',
+                          whiteSpace: 'pre',
+                        }}
+                      />
+
+                      <p>Syntax highlighted preview:</p>
+
+                      <pre>
+                        <code
+                          className={`language-${language}`}
+                          dangerouslySetInnerHTML={{
+                            __html: getHighlightedCode(
+                              block.text,
+                              language,
+                            ),
+                          }}
+                        />
+                      </pre>
+                    </div>
+                  )}
+
+                  {block.type === 'bullet_list' && (
+                    <div>
+                      <h4>Bullet List</h4>
+
+                      {listItems.map((item, itemIndex) => (
+                        <div key={item.id}>
+                          <label htmlFor={`item-${item.id}`}>
+                            List item {itemIndex + 1}
+                          </label>
+
+                          <input
+                            id={`item-${item.id}`} readOnly={isPreviewLocked}
+                            value={item.text}
+                            onChange={(event) =>
+                              handleListItemChange(
+                                block.id,
+                                item.id,
+                                event.target.value,
+                              )
+                            }
+                            onKeyDown={(event) => {
+                              if (!isPreviewLocked && event.key === 'Enter') {
+                                event.preventDefault();
+                                handleAddListItem(block.id);
+                              }
+
+                              if (
+                                !isPreviewLocked && event.key === 'Backspace' &&
+                                item.text.length === 0
+                              ) {
+                                event.preventDefault();
+                                handleListItemBackspace(
+                                  block.id,
+                                  item.id,
+                                  listItems,
+                                );
+                              }
+                            }}
+                            placeholder="Enter list item..."
+                          />
+
+                          <button
+                            type="button"
+                            disabled={isPreviewLocked}
+                            onClick={() => {
+                              if (listItems.length > 1) {
+                                handleListItemBackspace(
+                                  block.id,
+                                  item.id,
+                                  listItems,
+                                );
+                              } else {
+                                handleDeleteBlock(block.id);
+                              }
+                            }}
+                          >
+                            Remove Item
+                          </button>
+                        </div>
+                      ))}
+
+                      <button
+                        type="button"
+                        disabled={isPreviewLocked}
+                        onClick={() => handleAddListItem(block.id)}
+                      >
+                        Add List Item
+                      </button>
+                    </div>
+                  )}
+
+                  {block.type !== 'bullet_list' &&
+                    Array.isArray(block.children) &&
+                    renderNestedBlocks(block.children)}
+                  <button
+                    type="button"
+                    onClick={() => handleMoveBlock(block.id, -1)}
+                    disabled={index === 0}
+                  >
+                    Move Up
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleMoveBlock(block.id, 1)}
+                    disabled={isPreviewLocked || index === blocks.length - 1}
+                  >
+                    Move Down
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteBlock(block.id)}
+                    disabled={isPreviewLocked}
+                  >
+                    Delete Block
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleAddBlockAfter(block.id)}
+                    disabled={isPreviewLocked}
+                  >
+                    Add Paragraph Below
+                  </button>
+
+                  </fieldset>
+                  <hr />
+                </div>
+                </MemoizedEditorBlock>
+              );
+            })
+          )}
+
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={saving || isLocalDemo}
+          >
+            {saving ? 'Saving...' : 'Save Document'}
+          </button>
+        </section>
+      )}
+    </main>
+  );
+}
+
+export default EditorPage;
+
+
+
+
