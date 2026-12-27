@@ -1,0 +1,195 @@
+﻿{
+    "variable":  [
+                     {
+                         "key":  "baseUrl",
+                         "value":  "http://127.0.0.1:8080"
+                     },
+                     {
+                         "key":  "email",
+                         "value":  "day15.tester@syncdoc.local"
+                     },
+                     {
+                         "key":  "password",
+                         "value":  "SyncDoc@2026Pass"
+                     },
+                     {
+                         "key":  "jwtToken",
+                         "value":  ""
+                     },
+                     {
+                         "key":  "docId",
+                         "value":  "DOC-9BC8965D63"
+                     },
+                     {
+                         "key":  "lastEtag",
+                         "value":  ""
+                     }
+                 ],
+    "info":  {
+                 "name":  "SyncDoc Day 15 - Auth, Docs \u0026 HTML Compiler",
+                 "schema":  "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+             },
+    "item":  [
+                 {
+                     "name":  "01 Health Check",
+                     "request":  {
+                                     "method":  "GET",
+                                     "url":  "{{baseUrl}}/api/health"
+                                 }
+                 },
+                 {
+                     "name":  "02 Unauthenticated Docs Guard (Expect 403)",
+                     "request":  {
+                                     "method":  "GET",
+                                     "url":  "{{baseUrl}}/api/docs"
+                                 }
+                 },
+                 {
+                     "request":  {
+                                     "body":  {
+                                                  "raw":  "{\"email\":\"{{email}}\",\"password\":\"{{password}}\"}",
+                                                  "mode":  "raw"
+                                              },
+                                     "method":  "POST",
+                                     "url":  "{{baseUrl}}/api/auth/login",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Content-Type",
+                                                        "value":  "application/json"
+                                                    }
+                                                ]
+                                 },
+                     "name":  "03 Login \u0026 Save JWT",
+                     "event":  [
+                                   {
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "(() =\u003e {",
+                                                                   "  const loginPayload = pm.response.json();",
+                                                                   "  const token = loginPayload.token || loginPayload.accessToken || (loginPayload.data \u0026\u0026 loginPayload.data.token);",
+                                                                   "  if (token) { pm.collectionVariables.set(\u0027jwtToken\u0027, token); }",
+                                                                   "  pm.test(\u0027Login 200 \u0026 token saved\u0027, () =\u003e {",
+                                                                   "    pm.response.to.have.status(200);",
+                                                                   "    pm.expect(token).to.be.a(\u0027string\u0027);",
+                                                                   "  });",
+                                                                   "})();"
+                                                               ]
+                                                  },
+                                       "listen":  "test"
+                                   }
+                               ]
+                 },
+                 {
+                     "name":  "04 Current User (/api/auth/me)",
+                     "request":  {
+                                     "method":  "GET",
+                                     "url":  "{{baseUrl}}/api/auth/me",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Authorization",
+                                                        "value":  "Bearer {{jwtToken}}"
+                                                    }
+                                                ]
+                                 }
+                 },
+                 {
+                     "request":  {
+                                     "body":  {
+                                                  "raw":  "{\"title\":\"Day 15 Postman Check\",\"astJson\":\"{\\\"blocks\\\":[{\\\"id\\\":\\\"h1\\\",\\\"type\\\":\\\"heading\\\",\\\"attrs\\\":{\\\"level\\\":1},\\\"content\\\":[{\\\"text\\\":\\\"Spec \u003cv1\u003e\\\"}]},{\\\"id\\\":\\\"p1\\\",\\\"type\\\":\\\"paragraph\\\",\\\"content\\\":[{\\\"text\\\":\\\"Hello \\\",\\\"marks\\\":[\\\"bold\\\"]},{\\\"text\\\":\\\"\u003cscript\u003ealert(1)\u003c/script\u003e\\\"}]}]}\"}",
+                                                  "mode":  "raw"
+                                              },
+                                     "method":  "POST",
+                                     "url":  "{{baseUrl}}/api/docs",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Authorization",
+                                                        "value":  "Bearer {{jwtToken}}"
+                                                    },
+                                                    {
+                                                        "key":  "Content-Type",
+                                                        "value":  "application/json"
+                                                    }
+                                                ]
+                                 },
+                     "name":  "05 Create Doc \u0026 Save docId",
+                     "event":  [
+                                   {
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "(() =\u003e {",
+                                                                   "  pm.test(\u0027Doc created\u0027, () =\u003e pm.expect(pm.response.code).to.be.oneOf([200, 201]));",
+                                                                   "  if (pm.response.code === 200 || pm.response.code === 201) {",
+                                                                   "    const docPayload = pm.response.json();",
+                                                                   "    const id = docPayload.docId || docPayload.id || (docPayload.data \u0026\u0026 docPayload.data.id);",
+                                                                   "    if (id) { pm.collectionVariables.set(\u0027docId\u0027, id); }",
+                                                                   "  }",
+                                                                   "})();"
+                                                               ]
+                                                  },
+                                       "listen":  "test"
+                                   }
+                               ]
+                 },
+                 {
+                     "request":  {
+                                     "method":  "GET",
+                                     "url":  "{{baseUrl}}/api/documents/{{docId}}/html",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Authorization",
+                                                        "value":  "Bearer {{jwtToken}}"
+                                                    }
+                                                ]
+                                 },
+                     "name":  "06 HTML Preview + Save ETag",
+                     "event":  [
+                                   {
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "(() =\u003e {",
+                                                                   "  const etag = pm.response.headers.get(\u0027ETag\u0027);",
+                                                                   "  if (etag) { pm.collectionVariables.set(\u0027lastEtag\u0027, etag); }",
+                                                                   "  pm.test(\u0027200 HTML \u0026 nosniff\u0027, () =\u003e {",
+                                                                   "    pm.response.to.have.status(200);",
+                                                                   "    pm.expect(pm.response.headers.get(\u0027X-Content-Type-Options\u0027)).to.eql(\u0027nosniff\u0027);",
+                                                                   "    pm.expect(pm.response.text()).to.not.include(\u0027\u003cscript\u003e\u0027);",
+                                                                   "  });",
+                                                                   "})();"
+                                                               ]
+                                                  },
+                                       "listen":  "test"
+                                   }
+                               ]
+                 },
+                 {
+                     "name":  "07 HTML Preview With If-None-Match",
+                     "request":  {
+                                     "method":  "GET",
+                                     "url":  "{{baseUrl}}/api/documents/{{docId}}/html",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Authorization",
+                                                        "value":  "Bearer {{jwtToken}}"
+                                                    },
+                                                    {
+                                                        "key":  "If-None-Match",
+                                                        "value":  "{{lastEtag}}"
+                                                    }
+                                                ]
+                                 }
+                 },
+                 {
+                     "name":  "08 Invalid Bearer Token (Expect 401/403)",
+                     "request":  {
+                                     "method":  "GET",
+                                     "url":  "{{baseUrl}}/api/docs",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Authorization",
+                                                        "value":  "Bearer invalid.jwt.token"
+                                                    }
+                                                ]
+                                 }
+                 }
+             ]
+}
