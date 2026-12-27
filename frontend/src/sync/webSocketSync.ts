@@ -42,12 +42,50 @@ export interface YjsSnapshot {
   }>;
 }
 
+export type LockAction = 'LOCK_ACQUIRE' | 'LOCK_HEARTBEAT' | 'LOCK_RELEASE';
+
+export type LockActionSender = (
+  action: LockAction,
+  payload?: Record<string, unknown>,
+) => boolean;
+
+export interface LockSnapshotEntry {
+  blockId?: string;
+  key?: { documentId?: string; blockId?: string };
+  ownerId?: string;
+  sessionId?: string;
+  lockToken?: string;
+  version?: number;
+  expiresAt?: string;
+}
+
+export interface LockBroadcastEvent {
+  type: string;
+  documentId: string;
+  blockId: string;
+  ownerId: string;
+  lockToken?: string;
+  version?: number;
+  expiresAt?: string;
+  reason?: string;
+}
+
+export interface LockConflictMessage {
+  status?: number;
+  code?: string;
+  message?: string;
+  currentLock?: LockSnapshotEntry | null;
+}
 interface SyncCallbacks {
   onStatusChange?: (status: SyncStatus) => void;
   onPresence?: (presence: PresenceMetadata[]) => void;
   onError?: (message: string) => void;
   onSnapshot?: (snapshot: YjsSnapshot) => void | Promise<void>;
   onDocumentUpdated?: () => void | Promise<void>;
+  onLockConnection?: (sender: LockActionSender | null) => void;
+  onLockSnapshot?: (locks: LockSnapshotEntry[]) => void;
+  onLockEvent?: (event: LockBroadcastEvent) => void;
+  onLockConflict?: (conflict: LockConflictMessage) => void;
 }
 
 const MAX_RETRIES = 5;
@@ -156,6 +194,7 @@ export function connectDocumentSync(
     socket = currentSocket;
 
     currentSocket.onopen = () => {
+
       if (manuallyClosed || socket !== currentSocket) return;
 
       console.log('[SyncDoc WS] Connected successfully');
@@ -169,9 +208,24 @@ export function connectDocumentSync(
       );
 
       console.log('[SyncDoc WS] SUBSCRIBE_DOC sent');
+
+      const sendLockAction: LockActionSender = (action, payload = {}) => {
+        if (currentSocket.readyState !== WebSocket.OPEN) return false;
+
+        currentSocket.send(JSON.stringify({
+          action,
+          documentId: docId,
+          ...payload,
+        }));
+
+        return true;
+      };
+
+      callbacks.onLockConnection?.(sendLockAction);
     };
 
     currentSocket.onmessage = async (event: MessageEvent) => {
+
       if (manuallyClosed || socket !== currentSocket) return;
 
       try {
@@ -230,25 +284,51 @@ export function connectDocumentSync(
 
           await callbacks.onSnapshot?.(snapshot);
 
-          if (manuallyClosed || socket !== currentSocket) return;
+
+      if (manuallyClosed || socket !== currentSocket) return;
 
           retryCount = 0;
           setStatus('synced');
           return;
         }
 
-        if (
-          message.type === 'sync-ready' ||
-          message.type === 'LOCK_SNAPSHOT'
-        ) {
+        if (message.type === 'LOCK_SNAPSHOT') {
           retryCount = 0;
 
-          if (message.type === 'sync-ready') {
-            setStatus('synced');
+          const locks = Array.isArray(message.locks)
+            ? message.locks as LockSnapshotEntry[]
+            : [];
+
+          callbacks.onLockSnapshot?.(locks);
+          return;
+        }
+
+        if (message.type === 'LOCK_EVENT') {
+          const lockEvent = message.event as LockBroadcastEvent | undefined;
+
+          if (lockEvent && lockEvent.documentId === docId) {
+            callbacks.onLockEvent?.(lockEvent);
           }
 
           return;
         }
+
+        if (message.type === 'LOCK_CONFLICT') {
+          const conflict = message as LockConflictMessage;
+
+          callbacks.onLockConflict?.(conflict);
+          callbacks.onError?.(
+            conflict.message || conflict.code || 'Lock conflict',
+          );
+          return;
+        }
+
+        if (message.type === 'sync-ready') {
+          retryCount = 0;
+          setStatus('synced');
+          return;
+        }
+
 
         if (message.type === 'YJS_UPDATE') {
           if (
@@ -350,8 +430,11 @@ export function connectDocumentSync(
         event.wasClean,
       );
 
+
+
       if (manuallyClosed || socket !== currentSocket) return;
 
+      callbacks.onLockConnection?.(null);
       if (event.code === 1003) {
         setStatus('error');
 
@@ -408,4 +491,8 @@ export function connectDocumentSync(
     callbacks.onStatusChange?.('disconnected');
   };
 }
+
+
+
+
 
