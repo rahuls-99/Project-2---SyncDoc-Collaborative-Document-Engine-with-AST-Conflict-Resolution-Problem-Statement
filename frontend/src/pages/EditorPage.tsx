@@ -1,7 +1,16 @@
 import BlockLockIndicator from '../components/BlockLockIndicator';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import MemoizedEditorBlock from '../components/MemoizedEditorBlock';
-import { connectDocumentSync, type SyncStatus, type PresenceMetadata, type YjsSnapshot } from '../sync/webSocketSync';
+import {
+  connectDocumentSync,
+  type SyncStatus,
+  type PresenceMetadata,
+  type YjsSnapshot,
+  type LockActionSender,
+  type LockSnapshotEntry,
+  type LockBroadcastEvent,
+  type LockConflictMessage,
+} from '../sync/webSocketSync';
 import { useParams } from 'react-router-dom';
 import hljs from 'highlight.js/lib/core';
 import javascript from 'highlight.js/lib/languages/javascript';
@@ -26,6 +35,7 @@ hljs.registerLanguage('html', html);
 hljs.registerLanguage('xml', html);
 hljs.registerLanguage('css', css);
 
+import authService from '../services/authService';
 import documentService from '../services/documentService';
 import { useEditor } from '../context/EditorContext';
 
@@ -95,22 +105,64 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
     };
   }, []);
   const [presence, setPresence] = useState<PresenceMetadata[]>([]);
-const [previewLockedBlocks, setPreviewLockedBlocks] = useState<Set<string>>(new Set());
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [currentUserName, setCurrentUserName] = useState('You');
+  const [documentLocks, setDocumentLocks] = useState<Map<string, LockSnapshotEntry>>(new Map());
+  const [lockConflict, setLockConflict] = useState<string>('');
 
-const togglePreviewLock = (blockId: string) => {
-  setPreviewLockedBlocks((previous) => {
-    const next = new Set(previous);
+  const lockSenderRef = useRef<LockActionSender | null>(null);
+  const documentLocksRef = useRef(documentLocks);
+  documentLocksRef.current = documentLocks;
 
-    if (next.has(blockId)) {
-      next.delete(blockId);
-    } else {
-      next.add(blockId);
-    }
+  useEffect(() => {
+    let active = true;
 
-    return next;
-  });
-};
-  const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: number; direction: 'forward' | 'backward' | 'none' } | null>(null);
+    authService.getCurrentUser()
+      .then((user: {
+        userId?: string;
+        email?: string;
+        fullName?: string;
+        name?: string;
+      }) => {
+        if (!active) return;
+        setCurrentUserId(user.userId || user.email || null);
+        setCurrentUserName(user.fullName || user.name || user.email || 'You');
+      })
+      .catch((error) => {
+        console.error('[SyncDoc] Unable to identify current lock owner:', error);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!currentUserId) return;
+
+    const heartbeatTimer = window.setInterval(() => {
+      const sender = lockSenderRef.current;
+      if (!sender) return;
+
+      documentLocksRef.current.forEach((lock, blockId) => {
+        if (
+          lock.ownerId === currentUserId &&
+          typeof lock.lockToken === 'string' &&
+          lock.lockToken.length > 0
+        ) {
+          sender('LOCK_HEARTBEAT', {
+            blockId,
+            lockToken: lock.lockToken,
+          });
+        }
+      });
+    }, 10000);
+
+    return () => {
+      window.clearInterval(heartbeatTimer);
+    };
+  }, [currentUserId]);
+const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: number; direction: 'forward' | 'backward' | 'none' } | null>(null);
 
   useEffect(() => {
     if (!docId) {
@@ -131,6 +183,66 @@ const togglePreviewLock = (blockId: string) => {
     const ydoc = getYDoc(docId);
 
     const cleanup = connectDocumentSync(docId, ydoc, 0, {
+      onLockConnection: (sender) => {
+        if (active) lockSenderRef.current = sender;
+      },
+
+      onLockSnapshot: (locks) => {
+        if (!active) return;
+
+        const next = new Map<string, LockSnapshotEntry>();
+        locks.forEach((lock) => {
+          const blockId = lock.blockId || lock.key?.blockId;
+          if (blockId) next.set(blockId, lock);
+        });
+
+        setDocumentLocks(next);
+        documentLocksRef.current = next;
+      },
+
+      onLockEvent: (event: LockBroadcastEvent) => {
+        if (!active || !event.blockId) return;
+
+        setDocumentLocks((previous) => {
+          const next = new Map(previous);
+
+          if (event.type === 'RELEASED' || event.type === 'EXPIRED') {
+            next.delete(event.blockId);
+          } else if (event.type === 'LOCKED' || event.type === 'RENEWED') {
+            next.set(event.blockId, {
+              blockId: event.blockId,
+              ownerId: event.ownerId,
+              lockToken: event.lockToken,
+              version: event.version,
+              expiresAt: event.expiresAt,
+            });
+          }
+
+          documentLocksRef.current = next;
+          return next;
+        });
+      },
+
+      onLockConflict: (conflict: LockConflictMessage) => {
+        if (!active) return;
+
+        const message = conflict.message || 'This block is locked by another user.';
+        setLockConflict(message);
+        setMessage(message);
+
+        const currentLock = conflict.currentLock;
+        const blockId = currentLock?.blockId || currentLock?.key?.blockId;
+
+        if (blockId && currentLock) {
+          setDocumentLocks((previous) => {
+            const next = new Map(previous);
+            next.set(blockId, currentLock);
+            documentLocksRef.current = next;
+            return next;
+          });
+        }
+      },
+
       onStatusChange: (status) => {
         if (!active) return;
 
@@ -308,6 +420,23 @@ const togglePreviewLock = (blockId: string) => {
     setError('');
   }, [docId]);
 
+  const handleAcquireBlockLock = useCallback((blockId: string) => {
+    const sender = lockSenderRef.current;
+
+    if (!sender) {
+      setLockConflict('Lock connection is not ready. Please try again.');
+      return;
+    }
+
+    const sent = sender('LOCK_ACQUIRE', { blockId });
+
+    if (sent) {
+      setLockConflict('');
+      setMessage('Lock request sent. Waiting for confirmation...');
+    } else {
+      setLockConflict('Unable to send lock request. Check the connection.');
+    }
+  }, []);
   const handleBlockChange = useCallback((blockId: string, text: string) => {
     if (!docId) return;
 
@@ -703,6 +832,7 @@ function handleAddParagraph() {
 
       {loading && <p>Loading document...</p>}
       {error && <p role="alert">{error}</p>}
+      {lockConflict && <p role="alert">{lockConflict}</p>}
       {message && <p role="status">{message}</p>}
 
       {!loading && (
@@ -750,7 +880,18 @@ function handleAddParagraph() {
             blocks.map((block, index) => {
               const listItems = (block.children ?? []) as ListItem[];
               const language = block.language ?? 'javascript';
-      const isPreviewLocked = previewLockedBlocks.has(block.id);
+              const blockLock = documentLocks.get(block.id);
+              const isLockedByOther = Boolean(
+                blockLock?.ownerId &&
+                blockLock.ownerId !== currentUserId
+              );
+              const isLockedByMe = Boolean(
+                blockLock?.ownerId &&
+                blockLock.ownerId === currentUserId
+              );
+              const lockOwnerName = isLockedByMe
+                ? currentUserName
+                : blockLock?.ownerId || 'Another user';
 
               return (
                 <MemoizedEditorBlock
@@ -758,15 +899,15 @@ function handleAddParagraph() {
                   block={block}
                   index={index}
                   isDragged={draggedBlockId === block.id}
-                  isLocked={isPreviewLocked}
+                  isLocked={isLockedByOther}
                   docId={docId}
                 >
                 <div
                   key={block.id}
-                  draggable={!isPreviewLocked}
-                  onDragStart={() => !isPreviewLocked && handleDragStart(block.id)}
-                  onDragOver={isPreviewLocked ? undefined : handleDragOver}
-                  onDrop={() => !isPreviewLocked && handleDrop(block.id)}
+                  draggable={!isLockedByOther}
+                  onDragStart={() => !isLockedByOther && handleDragStart(block.id)}
+                  onDragOver={isLockedByOther ? undefined : handleDragOver}
+                  onDrop={() => !isLockedByOther && handleDrop(block.id)}
                   onDragEnd={() => setDraggedBlockId(null)}
                   style={{
                     opacity: draggedBlockId === block.id ? 0.5 : 1,
@@ -774,10 +915,20 @@ function handleAddParagraph() {
                   }}
                 >
                   <h3>Block {index + 1}</h3>
-            <button type="button" onClick={() => togglePreviewLock(block.id)}>
-              {isPreviewLocked ? 'Unlock Preview' : 'Lock Preview'}
+            <button
+              type="button"
+              onClick={() => handleAcquireBlockLock(block.id)}
+              disabled={Boolean(blockLock?.ownerId)}
+            >
+              {isLockedByMe
+                ? 'Lock acquired'
+                : blockLock
+                  ? 'Locked by another user'
+                  : 'Lock to edit'}
             </button>
-            {isPreviewLocked && <BlockLockIndicator lockedBy="Preview User" />}
+            {blockLock && (
+              <BlockLockIndicator lockedBy={lockOwnerName} />
+            )}
             <fieldset style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
 
                   {(block.type === 'paragraph' ||
@@ -838,6 +989,7 @@ function handleAddParagraph() {
                       <textarea
                         id={`block-${block.id}`}
                         value={block.text}
+                        readOnly={isLockedByOther}
                         onChange={(event) =>
                           handleBlockChange(
                             block.id,
@@ -847,7 +999,7 @@ function handleAddParagraph() {
                         onKeyDown={(event) => {
                           if (!docId) return;
 
-                          if (event.key === 'Enter' && !event.shiftKey) {
+                          if (!isLockedByOther && event.key === 'Enter' && !event.shiftKey) {
                             event.preventDefault();
                             const newBlockId = splitBlockAt(
                               getYDoc(docId),
@@ -867,7 +1019,7 @@ function handleAddParagraph() {
                           }
 
                           if (
-                            !isPreviewLocked && event.key === 'Backspace' &&
+                            !isLockedByOther && event.key === 'Backspace' &&
                             block.type === 'paragraph' &&
                             event.currentTarget.selectionStart === 0 &&
                             event.currentTarget.selectionEnd === 0
@@ -930,7 +1082,7 @@ function handleAddParagraph() {
                       </label>
 
                       <textarea
-                        id={`code-${block.id}`} readOnly={isPreviewLocked}
+                        id={`code-${block.id}`} readOnly={isLockedByOther}
                         value={block.text}
                         onChange={(event) =>
                           handleBlockChange(
@@ -975,7 +1127,7 @@ function handleAddParagraph() {
                           </label>
 
                           <input
-                            id={`item-${item.id}`} readOnly={isPreviewLocked}
+                            id={`item-${item.id}`} readOnly={isLockedByOther}
                             value={item.text}
                             onChange={(event) =>
                               handleListItemChange(
@@ -985,13 +1137,13 @@ function handleAddParagraph() {
                               )
                             }
                             onKeyDown={(event) => {
-                              if (!isPreviewLocked && event.key === 'Enter') {
+                              if (!isLockedByOther && event.key === 'Enter') {
                                 event.preventDefault();
                                 handleAddListItem(block.id);
                               }
 
                               if (
-                                !isPreviewLocked && event.key === 'Backspace' &&
+                                !isLockedByOther && event.key === 'Backspace' &&
                                 item.text.length === 0
                               ) {
                                 event.preventDefault();
@@ -1007,7 +1159,7 @@ function handleAddParagraph() {
 
                           <button
                             type="button"
-                            disabled={isPreviewLocked}
+                            disabled={isLockedByOther}
                             onClick={() => {
                               if (listItems.length > 1) {
                                 handleListItemBackspace(
@@ -1027,7 +1179,7 @@ function handleAddParagraph() {
 
                       <button
                         type="button"
-                        disabled={isPreviewLocked}
+                        disabled={isLockedByOther}
                         onClick={() => handleAddListItem(block.id)}
                       >
                         Add List Item
@@ -1049,7 +1201,7 @@ function handleAddParagraph() {
                   <button
                     type="button"
                     onClick={() => handleMoveBlock(block.id, 1)}
-                    disabled={isPreviewLocked || index === blocks.length - 1}
+                    disabled={isLockedByOther || index === blocks.length - 1}
                   >
                     Move Down
                   </button>
@@ -1057,7 +1209,7 @@ function handleAddParagraph() {
                   <button
                     type="button"
                     onClick={() => handleDeleteBlock(block.id)}
-                    disabled={isPreviewLocked}
+                    disabled={isLockedByOther}
                   >
                     Delete Block
                   </button>
@@ -1065,7 +1217,7 @@ function handleAddParagraph() {
                   <button
                     type="button"
                     onClick={() => handleAddBlockAfter(block.id)}
-                    disabled={isPreviewLocked}
+                    disabled={isLockedByOther}
                   >
                     Add Paragraph Below
                   </button>
