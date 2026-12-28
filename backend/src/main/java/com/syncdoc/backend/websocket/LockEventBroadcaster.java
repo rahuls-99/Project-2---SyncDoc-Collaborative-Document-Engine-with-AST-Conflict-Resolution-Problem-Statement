@@ -61,6 +61,44 @@ public class LockEventBroadcaster {
                 "locks", locks
         )));
     }
+    public void sendCursorSnapshot(String sessionId, String documentId, List<CursorPresenceState> cursors) {
+        sendSafe(sessionId, toJson(Map.of(
+                "type", "CURSOR_SNAPSHOT",
+                "documentId", documentId,
+                "cursors", cursors
+        )));
+    }
+    public void broadcastCursorUpdate(CursorPresenceState state, String excludeSessionId) {
+        String payload = toJson(Map.of(
+                "type", "CURSOR_UPDATE",
+                "documentId", state.documentId(),
+                "blockId", state.blockId(),
+                "userId", state.userId(),
+                "displayName", state.displayName(),
+                "anchor", state.anchor(),
+                "focus", state.focus(),
+                "color", state.color(),
+                "updatedAt", state.updatedAt()
+        ));
+        for (String sessionId : sessionRegistry.subscribers(state.documentId())) {
+            if (!sessionId.equals(excludeSessionId)) {
+                sendSafe(sessionId, payload);
+            }
+        }
+    }
+    public void broadcastCursorClear(String documentId, String userId, String reason, String excludeSessionId) {
+        String payload = toJson(Map.of(
+                "type", "CURSOR_CLEAR",
+                "documentId", documentId,
+                "userId", userId == null ? "anonymous" : userId,
+                "reason", reason == null ? "BLUR" : reason
+        ));
+        for (String sessionId : sessionRegistry.subscribers(documentId)) {
+            if (!sessionId.equals(excludeSessionId)) {
+                sendSafe(sessionId, payload);
+            }
+        }
+    }
     public void sendConflict(String sessionId, String code, String message, LockEntry currentLock) {
         sendSafe(sessionId, toJson(Map.of(
                 "type", "LOCK_CONFLICT",
