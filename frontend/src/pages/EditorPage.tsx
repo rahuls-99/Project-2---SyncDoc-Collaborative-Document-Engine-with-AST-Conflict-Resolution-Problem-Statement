@@ -1,0 +1,1338 @@
+import BlockLockIndicator from '../components/BlockLockIndicator';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import MemoizedEditorBlock from '../components/MemoizedEditorBlock';
+import {
+  connectDocumentSync,
+  type SyncStatus,
+  type PresenceMetadata,
+  type YjsSnapshot,
+  type LockActionSender,
+  type LockSnapshotEntry,
+  type LockBroadcastEvent,
+  type LockConflictMessage,
+  type CursorActionSender,
+  type CursorUpdate,
+  type RemoteCursor,
+} from '../sync/webSocketSync';
+import { useParams } from 'react-router-dom';
+import hljs from 'highlight.js/lib/core';
+import javascript from 'highlight.js/lib/languages/javascript';
+import typescript from 'highlight.js/lib/languages/typescript';
+import java from 'highlight.js/lib/languages/java';
+import python from 'highlight.js/lib/languages/python';
+import sql from 'highlight.js/lib/languages/sql';
+import json from 'highlight.js/lib/languages/json';
+import bash from 'highlight.js/lib/languages/bash';
+import html from 'highlight.js/lib/languages/xml';
+import css from 'highlight.js/lib/languages/css';
+import 'highlight.js/styles/github-dark.css';
+
+hljs.registerLanguage('javascript', javascript);
+hljs.registerLanguage('typescript', typescript);
+hljs.registerLanguage('java', java);
+hljs.registerLanguage('python', python);
+hljs.registerLanguage('sql', sql);
+hljs.registerLanguage('json', json);
+hljs.registerLanguage('bash', bash);
+hljs.registerLanguage('html', html);
+hljs.registerLanguage('xml', html);
+hljs.registerLanguage('css', css);
+
+import authService from '../services/authService';
+import documentService from '../services/documentService';
+import { useEditor } from '../context/EditorContext';
+
+import {
+  getYDoc,
+  hydrateYDocFromAST,
+  type ASTNode as YjsASTNode,
+  REMOTE_UPDATE_ORIGIN,
+  getDocumentBlocks,
+  getASTFromYDoc,
+  updateBlockText,
+  addParagraph,
+  addHeading,
+  addBlockAfter,
+  splitBlockAt,
+  mergeWithPreviousParagraph,
+  deleteBlock,
+  moveBlock,
+  updateBlockType,
+  updateBlockLevel,
+  addCodeBlock,
+  updateBlockLanguage,
+  addBulletList,
+  addListItem,
+  updateListItem,
+  deleteListItem,
+  type ListItem,
+} from '../sync/yDocManager';
+
+function EditorPage() {
+  const { docId } = useParams<{ docId: string }>();
+const [isLocalDemo, setIsLocalDemo] = useState(false);
+const [documentRevision, setDocumentRevision] = useState<number | null>(null);
+
+  const {
+    setActiveDocId,
+    title,
+    setTitle,
+    blocks,
+    setBlocks,
+    loading,
+    setLoading,
+    saving,
+    setSaving,
+    error,
+    setError,
+    message,
+    setMessage,
+  } = useEditor();
+
+  const [draggedBlockId, setDraggedBlockId] = useState<string | null>(null);
+  const draggedBlockIdRef = useRef(draggedBlockId);
+  draggedBlockIdRef.current = draggedBlockId;
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('disconnected');
+  const [isBrowserOnline, setIsBrowserOnline] = useState(navigator.onLine);
+
+  useEffect(() => {
+    const handleOnline = () => setIsBrowserOnline(true);
+    const handleOffline = () => setIsBrowserOnline(false);
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+  const [presence, setPresence] = useState<PresenceMetadata[]>([]);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [currentUserName, setCurrentUserName] = useState('You');
+  const [documentLocks, setDocumentLocks] = useState<Map<string, LockSnapshotEntry>>(new Map());
+  const [lockConflict, setLockConflict] = useState<string>('');
+
+  const lockSenderRef = useRef<LockActionSender | null>(null);
+  const cursorSenderRef = useRef<CursorActionSender | null>(null);
+  const [remoteCursors, setRemoteCursors] = useState<RemoteCursor[]>([]);
+  const pendingCursorRef = useRef<CursorUpdate | null>(null);
+  const cursorTimerRef = useRef<number | null>(null);
+  const documentLocksRef = useRef(documentLocks);
+  documentLocksRef.current = documentLocks;
+
+  const handleEditorSelection = useCallback((
+    blockId: string,
+    element: HTMLTextAreaElement,
+  ) => {
+    const backward = element.selectionDirection === 'backward';
+
+    pendingCursorRef.current = {
+      blockId,
+      anchor: backward ? element.selectionEnd : element.selectionStart,
+      focus: backward ? element.selectionStart : element.selectionEnd,
+      color: '#2563EB',
+    };
+
+    if (cursorTimerRef.current !== null) {
+      window.clearTimeout(cursorTimerRef.current);
+    }
+
+    cursorTimerRef.current = window.setTimeout(() => {
+      cursorTimerRef.current = null;
+      const sender = cursorSenderRef.current;
+      const cursor = pendingCursorRef.current;
+      if (sender && cursor) sender.update(cursor);
+    }, 75);
+  }, []);
+
+  const handleEditorBlur = useCallback(() => {
+    if (cursorTimerRef.current !== null) {
+      window.clearTimeout(cursorTimerRef.current);
+    }
+    cursorTimerRef.current = null;
+    pendingCursorRef.current = null;
+    cursorSenderRef.current?.clear();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    authService.getCurrentUser()
+      .then((user: {
+        userId?: string;
+        email?: string;
+        fullName?: string;
+        name?: string;
+      }) => {
+        if (!active) return;
+        setCurrentUserId(user.userId || user.email || null);
+        setCurrentUserName(user.fullName || user.name || user.email || 'You');
+      })
+      .catch((error) => {
+        console.error('[SyncDoc] Unable to identify current lock owner:', error);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!currentUserId) return;
+
+    const heartbeatTimer = window.setInterval(() => {
+      const sender = lockSenderRef.current;
+      if (!sender) return;
+
+      documentLocksRef.current.forEach((lock, blockId) => {
+        if (
+          lock.ownerId === currentUserId &&
+          typeof lock.lockToken === 'string' &&
+          lock.lockToken.length > 0
+        ) {
+          sender('LOCK_HEARTBEAT', {
+            blockId,
+            lockToken: lock.lockToken,
+          });
+        }
+      });
+    }, 10000);
+
+    return () => {
+      window.clearInterval(heartbeatTimer);
+    };
+  }, [currentUserId]);
+const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: number; direction: 'forward' | 'backward' | 'none' } | null>(null);
+
+  useEffect(() => {
+    if (!docId) {
+      setError('Document ID is missing.');
+      setLoading(false);
+      return;
+    }
+
+    let active = true;
+
+    setActiveDocId(docId);
+    setLoading(true);
+    setError('');
+    setMessage('');
+    setIsLocalDemo(false);
+    setDocumentRevision(null);
+
+    const ydoc = getYDoc(docId);
+
+    const cleanup = connectDocumentSync(docId, ydoc, 0, {
+      onLockConnection: (sender) => {
+        if (active) lockSenderRef.current = sender;
+      },
+
+      onCursorConnection: (sender) => {
+        if (active) cursorSenderRef.current = sender;
+      },
+
+      onCursors: (cursors) => {
+        if (active) setRemoteCursors(cursors);
+      },
+
+      onLockSnapshot: (locks) => {
+        if (!active) return;
+
+        const next = new Map<string, LockSnapshotEntry>();
+        locks.forEach((lock) => {
+          const blockId = lock.blockId || lock.key?.blockId;
+          if (blockId) next.set(blockId, lock);
+        });
+
+        setDocumentLocks(next);
+        documentLocksRef.current = next;
+      },
+
+      onLockEvent: (event: LockBroadcastEvent) => {
+        if (!active || !event.blockId) return;
+
+        setDocumentLocks((previous) => {
+          const next = new Map(previous);
+
+          if (event.type === 'RELEASED' || event.type === 'EXPIRED') {
+            next.delete(event.blockId);
+          } else if (event.type === 'LOCKED' || event.type === 'RENEWED') {
+            next.set(event.blockId, {
+              blockId: event.blockId,
+              ownerId: event.ownerId,
+              lockToken: event.lockToken,
+              version: event.version,
+              expiresAt: event.expiresAt,
+            });
+          }
+
+          documentLocksRef.current = next;
+          return next;
+        });
+      },
+
+      onLockConflict: (conflict: LockConflictMessage) => {
+        if (!active) return;
+
+        const message = conflict.message || 'This block is locked by another user.';
+        setLockConflict(message);
+        setMessage(message);
+
+        const currentLock = conflict.currentLock;
+        const blockId = currentLock?.blockId || currentLock?.key?.blockId;
+
+        if (blockId && currentLock) {
+          setDocumentLocks((previous) => {
+            const next = new Map(previous);
+            next.set(blockId, currentLock);
+            documentLocksRef.current = next;
+            return next;
+          });
+        }
+      },
+
+      onStatusChange: (status) => {
+        if (!active) return;
+
+        setSyncStatus(status);
+
+        if (status !== 'synced') {
+          setPresence([]);
+          setRemoteCursors([]);
+        }
+
+        if (status === 'error') {
+          setLoading(false);
+        }
+      },
+
+      onPresence: (users) => {
+        if (active) setPresence(users);
+      },
+
+      onError: (errorMessage) => {
+        if (!active) return;
+
+        setError(errorMessage);
+        setLoading(false);
+      },
+
+      onDocumentUpdated: async () => {
+        if (!active) return;
+
+        try {
+          const document = await documentService.getDocument(docId);
+
+          if (!active) return;
+
+          if (!document.ast) {
+            throw new Error('The updated document response does not contain an AST.');
+          }
+
+          hydrateYDocFromAST(
+            ydoc,
+            document.ast as YjsASTNode,
+            true,
+          );
+
+          setTitle(document.title);
+          setDocumentRevision(document.revision);
+          setBlocks(getDocumentBlocks(ydoc));
+          setMessage('Document updated from another tab.');
+          setError('');
+        } catch (error) {
+          if (!active) return;
+
+          setError(
+            error instanceof Error
+              ? error.message
+              : 'Unable to refresh the updated document.',
+          );
+        }
+      },
+      onSnapshot: async (snapshot: YjsSnapshot) => {
+        if (!active) return;
+
+        try {
+          const document = await documentService.getDocument(docId);
+
+          if (!active) return;
+
+          if (!document.ast) {
+            throw new Error('The server response does not contain a document AST.');
+          }
+
+          setTitle(document.title);
+          setDocumentRevision(document.revision);
+
+          if (!snapshot.initialized && snapshot.shouldInitialize) {
+            hydrateYDocFromAST(
+              ydoc,
+              document.ast as YjsASTNode,
+            );
+
+            setMessage('Document initialized. Live synchronization is active.');
+          } else if (!snapshot.initialized && !snapshot.shouldInitialize) {
+            setMessage('Waiting for the elected tab to initialize the document.');
+          } else {
+            setMessage('Document synchronized successfully.');
+          }
+
+          setBlocks(getDocumentBlocks(ydoc));
+          setLoading(false);
+
+          console.log('[SyncDoc] Snapshot initialization decision:', {
+            initialized: snapshot.initialized,
+            shouldInitialize: snapshot.shouldInitialize,
+            latestSequence: snapshot.latestSequence,
+          });
+        } catch (error) {
+          if (!active) return;
+
+          setError(
+            error instanceof Error
+              ? error.message
+              : 'Unable to load the document after synchronization.',
+          );
+
+          setLoading(false);
+        }
+      },
+    });
+
+    return () => {
+      active = false;
+      if (cursorTimerRef.current !== null) {
+        window.clearTimeout(cursorTimerRef.current);
+      }
+      cursorTimerRef.current = null;
+      pendingCursorRef.current = null;
+      cursorSenderRef.current = null;
+      setRemoteCursors([]);
+      cleanup();
+    };
+  }, [
+    docId,
+    setActiveDocId,
+    setTitle,
+    setBlocks,
+    setLoading,
+    setError,
+    setMessage,
+  ]);
+  useEffect(() => {
+    if (!docId || isLocalDemo) return;
+
+    const ydoc = getYDoc(docId);
+
+    const handleRemoteUpdate = (_update: Uint8Array, origin: unknown) => {
+      if (origin !== REMOTE_UPDATE_ORIGIN) return;
+
+      const activeElement = document.activeElement;
+
+      if (activeElement instanceof HTMLTextAreaElement && activeElement.id) {
+        pendingEditorSelectionRef.current = {
+          id: activeElement.id,
+          start: activeElement.selectionStart,
+          end: activeElement.selectionEnd,
+          direction: activeElement.selectionDirection,
+        };
+      }
+
+      setBlocks(getDocumentBlocks(ydoc));
+    };
+
+    ydoc.on('update', handleRemoteUpdate);
+
+    return () => {
+      ydoc.off('update', handleRemoteUpdate);
+    };
+  }, [docId, isLocalDemo, setBlocks]);
+
+  useLayoutEffect(() => {
+    const selection = pendingEditorSelectionRef.current;
+    if (!selection) return;
+
+    const editor = document.getElementById(selection.id);
+
+    if (editor instanceof HTMLTextAreaElement) {
+      editor.focus();
+      const length = editor.value.length;
+      editor.setSelectionRange(
+        Math.min(selection.start, length),
+        Math.min(selection.end, length),
+        selection.direction,
+      );
+    }
+
+    pendingEditorSelectionRef.current = null;
+  }, [blocks]);
+
+  const refreshBlocks = useCallback(() => {
+    if (!docId) return;
+
+    setBlocks(getDocumentBlocks(getYDoc(docId)));
+    setMessage('');
+    setError('');
+  }, [docId]);
+
+  const handleAcquireBlockLock = useCallback((blockId: string) => {
+    const sender = lockSenderRef.current;
+
+    if (!sender) {
+      setLockConflict('Lock connection is not ready. Please try again.');
+      return;
+    }
+
+    const sent = sender('LOCK_ACQUIRE', { blockId });
+
+    if (sent) {
+      setLockConflict('');
+      setMessage('Lock request sent. Waiting for confirmation...');
+    } else {
+      setLockConflict('Unable to send lock request. Check the connection.');
+    }
+  }, []);
+  const handleBlockChange = useCallback((blockId: string, text: string) => {
+    if (!docId) return;
+
+    updateBlockText(getYDoc(docId), blockId, text);
+    setBlocks(getDocumentBlocks(getYDoc(docId)));
+    setMessage('');
+  }, [docId]);
+
+function handleAddParagraph() {
+  if (!docId) return;
+
+  try {
+    const ydoc = getYDoc(docId);
+    addParagraph(ydoc);
+
+    const updatedBlocks = getDocumentBlocks(ydoc);
+    setBlocks(updatedBlocks);
+
+    setMessage(`Paragraph added. Total blocks: ${updatedBlocks.length}`);
+    setError('');
+  } catch (error) {
+    console.error('Failed to add paragraph:', error);
+    setError('Could not add paragraph.');
+  }
+}
+
+  const handleAddHeading = useCallback(() => {
+    if (!docId) return;
+    addHeading(getYDoc(docId), 2);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleAddCodeBlock = useCallback(() => {
+    if (!docId) return;
+    addCodeBlock(getYDoc(docId), 'javascript');
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleAddBulletList = useCallback(() => {
+    if (!docId) return;
+    addBulletList(getYDoc(docId));
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleAddBlockAfter = useCallback((blockId: string) => {
+    if (!docId) return;
+    addBlockAfter(getYDoc(docId), blockId, 'paragraph');
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleHeadingLevelChange = useCallback((blockId: string, level: number) => {
+    if (!docId) return;
+    updateBlockLevel(getYDoc(docId), blockId, level);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleLanguageChange = useCallback((blockId: string, language: string) => {
+    if (!docId) return;
+    updateBlockLanguage(getYDoc(docId), blockId, language);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleAddListItem = useCallback((blockId: string) => {
+    if (!docId) return;
+    addListItem(getYDoc(docId), blockId);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleListItemChange = useCallback((blockId: string, itemId: string, text: string) => {
+    if (!docId) return;
+    updateListItem(getYDoc(docId), blockId, itemId, text);
+    setBlocks(getDocumentBlocks(getYDoc(docId)));
+    setMessage('');
+  }, [docId]);
+
+  const handleListItemBackspace = useCallback((blockId: string, itemId: string, items: ListItem[]) => {
+    if (!docId) return;
+    const ydoc = getYDoc(docId);
+
+    if (items.length > 1) {
+      deleteListItem(ydoc, blockId, itemId);
+    } else {
+      updateBlockType(ydoc, blockId, 'paragraph');
+      updateBlockText(ydoc, blockId, '');
+    }
+
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleDeleteBlock = useCallback((blockId: string) => {
+    if (!docId) return;
+    deleteBlock(getYDoc(docId), blockId);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleMoveBlock = useCallback((blockId: string, direction: -1 | 1) => {
+    if (!docId) return;
+    moveBlock(getYDoc(docId), blockId, direction);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const handleDragStart = useCallback((blockId: string) => {
+    setDraggedBlockId(blockId);
+  }, []);
+
+  const handleDragOver = useCallback((event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+  }, []);
+
+  const handleDrop = useCallback((targetBlockId: string) => {
+    const currentDraggedBlockId = draggedBlockIdRef.current;
+
+    if (!docId || !currentDraggedBlockId || currentDraggedBlockId === targetBlockId) {
+      setDraggedBlockId(null);
+      return;
+    }
+
+    const ydoc = getYDoc(docId);
+    const currentBlocks = getDocumentBlocks(ydoc);
+    const fromIndex = currentBlocks.findIndex(
+      (block) => block.id === currentDraggedBlockId,
+    );
+    const toIndex = currentBlocks.findIndex(
+      (block) => block.id === targetBlockId,
+    );
+
+    if (fromIndex !== -1 && toIndex !== -1) {
+      const direction: -1 | 1 = fromIndex < toIndex ? 1 : -1;
+
+      for (let step = 0; step < Math.abs(toIndex - fromIndex); step += 1) {
+        moveBlock(ydoc, currentDraggedBlockId, direction);
+      }
+
+      refreshBlocks();
+    }
+
+    setDraggedBlockId(null);
+  }, [docId, refreshBlocks]);
+  const handleBlockTypeChange = useCallback((blockId: string, type: string) => {
+    if (!docId) return;
+    updateBlockType(getYDoc(docId), blockId, type, 2);
+    refreshBlocks();
+  }, [docId, refreshBlocks]);
+
+  const getHighlightedCode = useCallback((code: string, language: string) => {
+    if (!code) return '';
+
+    if (hljs.getLanguage(language)) {
+      return hljs.highlight(code, { language }).value;
+    }
+
+    return hljs.highlightAuto(code).value;
+  }, []);
+
+  async function handleSave() {
+    if (!docId) return;
+
+    try {
+      setSaving(true);
+      setError('');
+      setMessage('');
+
+      const ast = getASTFromYDoc(getYDoc(docId));
+      const savedDocument = await documentService.updateDocument(docId, title, ast);
+      setDocumentRevision(savedDocument.revision);
+
+      setMessage('Document saved successfully.');
+    } catch (err) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+
+      if (status === 409) {
+        setError(
+          'This document has changed since you opened it. Your local edits are preserved. Please refresh and retry.',
+        );
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to save the document.',
+        );
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+   function renderNestedBlocks(children: unknown[]) {
+    const nestedBlocks = (Array.isArray(children) ? children : [])
+      .filter((child) => child && typeof child === 'object')
+      .map((child) => {
+        const candidate = child as Record<string, unknown>;
+
+        return {
+          id:
+            typeof candidate.id === 'string'
+              ? candidate.id
+              : `nested-${Math.random().toString(36).slice(2)}`,
+          type:
+            typeof candidate.type === 'string'
+              ? candidate.type
+              : 'paragraph',
+          text:
+            typeof candidate.text === 'string'
+              ? candidate.text
+              : typeof candidate.content === 'string'
+                ? candidate.content
+                : typeof candidate.code === 'string'
+                  ? candidate.code
+                  : '',
+          language:
+            typeof candidate.language === 'string'
+              ? candidate.language
+              : 'javascript',
+          level:
+            typeof candidate.level === 'number'
+              ? candidate.level
+              : 1,
+          children: Array.isArray(candidate.children)
+            ? candidate.children
+            : [],
+        };
+      });
+
+    return nestedBlocks.map((nested, index) => {
+      const isList =
+        nested.type === 'list' || nested.type === 'bullet_list';
+
+      const content = (
+        <textarea
+          id={`block-${nested.id}`}
+          value={nested.text}
+          onChange={(event) =>
+            handleBlockChange(nested.id, event.target.value)
+          }
+          rows={nested.type === 'code_block' ? 5 : 2}
+          aria-label={`${nested.type} content`}
+          style={{
+            width: '100%',
+            fontFamily:
+              nested.type === 'code_block' ? 'monospace' : 'inherit',
+          }}
+        />
+      );
+
+      return (
+        <div
+          key={nested.id}
+          style={{
+            marginLeft: '24px',
+            marginTop: '12px',
+            padding: '12px',
+            borderLeft: '3px solid #888',
+          }}
+        >
+          {isList ? (
+            <>
+              <h4>List</h4>
+              <ul>
+                {renderNestedBlocks(nested.children)}
+              </ul>
+            </>
+          ) : nested.type === 'list_item' ? (
+            <li>
+              {content}
+              {renderNestedBlocks(nested.children)}
+            </li>
+          ) : nested.type === 'heading' ? (
+            <>
+              <h3>Heading</h3>
+              {content}
+            </>
+          ) : nested.type === 'code_block' ? (
+            <>
+              <h4>Code Block ({nested.language})</h4>
+              {content}
+            </>
+          ) : nested.type === 'quote' ? (
+            <blockquote>
+              {content}
+              {renderNestedBlocks(nested.children)}
+            </blockquote>
+          ) : (
+            <>
+              <h4>{nested.type}</h4>
+              {content}
+              {renderNestedBlocks(nested.children)}
+            </>
+          )}
+
+          {!isList && (
+            <div>
+              <button
+                type="button"
+                onClick={() => handleMoveBlock(nested.id, -1)}
+                disabled={index === 0}
+              >
+                Move Up
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleMoveBlock(nested.id, 1)}
+                disabled={index === nestedBlocks.length - 1}
+              >
+                Move Down
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleDeleteBlock(nested.id)}
+              >
+                Delete Block
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleAddBlockAfter(nested.id)}
+              >
+                Add Paragraph Below
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    });
+  }
+  return (
+    <main>
+      <h1>Document Editor</h1>
+      {(!isBrowserOnline || syncStatus === 'reconnecting') && (
+        <div
+          role="alert"
+          style={{
+            padding: '10px 14px',
+            margin: '12px 0',
+            borderRadius: '6px',
+            backgroundColor: '#fff4e5',
+            color: '#8a4b08',
+            border: '1px solid #f5c26b',
+          }}
+        >
+          Connection lost — blocks are read-only while reconnecting.
+        </div>
+      )}
+      {isBrowserOnline && syncStatus === 'synced' && (
+        <p role="status">Connection restored. Document is synced.</p>
+      )}
+      <p role="status">Synchronization: {isLocalDemo ? 'Local only' : syncStatus}</p>
+      {presence.length > 0 && (
+        <div
+          role="status"
+          aria-label="Online users"
+          style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}
+        >
+          <span>Online:</span>
+          {presence.slice(0, 4).map((user, index) => {
+            const name = user.fullName || user.userName || user.email || user.userId || 'User';
+            const initials = name
+              .split(/[\s@._-]+/)
+              .filter(Boolean)
+              .slice(0, 2)
+              .map((part) => part[0].toUpperCase())
+              .join('');
+
+            return (
+              <span
+                key={user.sessionId || user.userId || user.email || `${name}-${index}`}
+                title={name}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: '30px',
+                  height: '30px',
+                  borderRadius: '50%',
+                  background: user.color || '#52647a',
+                  color: '#fff',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                {initials}
+              </span>
+            );
+          })}
+          {presence.length > 4 && <span>+{presence.length - 4}</span>}
+        </div>
+      )}
+{isLocalDemo && (
+  <p role="status">Local Demo Mode - changes are temporary and will not be saved.</p>
+)}
+      <p>Document ID: {docId}</p>
+
+      {loading && <p>Loading document...</p>}
+      {error && <p role="alert">{error}</p>}
+      {lockConflict && <p role="alert">{lockConflict}</p>}
+      {message && <p role="status">{message}</p>}
+
+      {!loading && (
+        <section>
+          <label htmlFor="document-title">Document title</label>
+          <p>Revision: {documentRevision ?? "Not available"}</p>
+          <input
+            id="document-title"
+            value={title}
+            onChange={(event) => {
+              setTitle(event.target.value);
+              setMessage('');
+            }}
+          />
+
+          <h2>Document Content</h2>
+
+          <div>
+            <button type="button" onClick={handleAddHeading}>
+              Add Heading
+            </button>
+
+           <button
+  type="button"
+  onClick={() => {
+    console.log('Toolbar Add Paragraph clicked');
+    handleAddParagraph();
+  }}
+>
+  Add Paragraph
+</button>
+
+            <button type="button" onClick={handleAddCodeBlock}>
+              Insert Code Block
+            </button>
+
+            <button type="button" onClick={handleAddBulletList}>
+              Insert Bullet List
+            </button>
+          </div>
+
+          {blocks.length === 0 ? (
+            <p>This document has no content blocks yet.</p>
+          ) : (
+            blocks.map((block, index) => {
+              const listItems = (block.children ?? []) as ListItem[];
+              const language = block.language ?? 'javascript';
+              const blockLock = documentLocks.get(block.id);
+              const isLockedByOther = Boolean(
+                blockLock?.ownerId &&
+                blockLock.ownerId !== currentUserId
+              );
+              const isLockedByMe = Boolean(
+                blockLock?.ownerId &&
+                blockLock.ownerId === currentUserId
+              );
+              const lockOwnerName = isLockedByMe
+                ? currentUserName
+                : blockLock?.ownerId || 'Another user';
+
+              return (
+                <MemoizedEditorBlock
+                  key={block.id}
+                  block={block}
+                  index={index}
+                  isDragged={draggedBlockId === block.id}
+                  isLocked={isLockedByOther}
+                  docId={docId}
+                >
+                <div
+                  key={block.id}
+                  draggable={!isLockedByOther}
+                  onDragStart={() => !isLockedByOther && handleDragStart(block.id)}
+                  onDragOver={isLockedByOther ? undefined : handleDragOver}
+                  onDrop={() => !isLockedByOther && handleDrop(block.id)}
+                  onDragEnd={() => setDraggedBlockId(null)}
+                  style={{
+                    opacity: draggedBlockId === block.id ? 0.5 : 1,
+                    border: draggedBlockId === block.id ? '2px dashed #888' : undefined,
+                  }}
+                >
+                  <h3>Block {index + 1}</h3>
+                  {remoteCursors
+                    .filter((cursor) =>
+                      cursor.blockId === block.id &&
+                      cursor.userId !== currentUserId
+                    )
+                    .map((cursor) => (
+                      <div
+                        key={cursor.userId}
+                        style={{
+                          margin: '6px 0',
+                          padding: '6px 10px',
+                          borderLeft: `3px solid ${cursor.color || '#2563EB'}`,
+                          background: 'rgba(37, 99, 235, 0.08)',
+                          fontSize: '13px',
+                        }}
+                      >
+                        <strong>{cursor.displayName || 'Collaborator'}</strong>
+                        {' — '}
+                        {cursor.anchor === cursor.focus
+                          ? `caret at ${cursor.focus}`
+                          : `selected ${Math.abs(cursor.focus - cursor.anchor)} characters`}
+                      </div>
+                    ))}
+            <button
+              type="button"
+              onClick={() => handleAcquireBlockLock(block.id)}
+              disabled={Boolean(blockLock?.ownerId)}
+            >
+              {isLockedByMe
+                ? 'Lock acquired'
+                : blockLock
+                  ? 'Locked by another user'
+                  : 'Lock to edit'}
+            </button>
+            {blockLock && (
+              <BlockLockIndicator lockedBy={lockOwnerName} />
+            )}
+            <fieldset style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+
+                  {(block.type === 'paragraph' ||
+                    block.type === 'heading') && (
+                    <>
+                      <label htmlFor={`type-${block.id}`}>
+                        Block type
+                      </label>
+
+                      <select
+                        id={`type-${block.id}`}
+                        value={block.type}
+                        onChange={(event) =>
+                          handleBlockTypeChange(
+                            block.id,
+                            event.target.value,
+                          )
+                        }
+                      >
+                        <option value="paragraph">Paragraph</option>
+                        <option value="heading">Heading</option>
+                      </select>
+                    </>
+                  )}
+
+                  {block.type === 'heading' && (
+                    <>
+                      <label htmlFor={`level-${block.id}`}>
+                        Heading level
+                      </label>
+
+                      <select
+                        id={`level-${block.id}`}
+                        value={block.level ?? 2}
+                        onChange={(event) =>
+                          handleHeadingLevelChange(
+                            block.id,
+                            Number(event.target.value),
+                          )
+                        }
+                      >
+                        <option value={1}>H1</option>
+                        <option value={2}>H2</option>
+                        <option value={3}>H3</option>
+                      </select>
+                    </>
+                  )}
+
+                  {(block.type === 'paragraph' ||
+                    block.type === 'heading') && (
+                    <>
+                      <label htmlFor={`block-${block.id}`}>
+                        {block.type === 'heading'
+                          ? `Heading (Level ${block.level ?? 2})`
+                          : 'Paragraph content'}
+                      </label>
+
+                      <textarea
+                        id={`block-${block.id}`}
+                        value={block.text}
+                        readOnly={isLockedByOther}
+                        onSelect={(event) => handleEditorSelection(block.id, event.currentTarget)}
+                        onKeyUp={(event) => handleEditorSelection(block.id, event.currentTarget)}
+                        onMouseUp={(event) => handleEditorSelection(block.id, event.currentTarget)}
+                        onBlur={handleEditorBlur}
+                        onChange={(event) =>
+                          handleBlockChange(
+                            block.id,
+                            event.target.value,
+                          )
+                        }
+                        onKeyDown={(event) => {
+                          if (!docId) return;
+
+                          if (!isLockedByOther && event.key === 'Enter' && !event.shiftKey) {
+                            event.preventDefault();
+                            const newBlockId = splitBlockAt(
+                              getYDoc(docId),
+                              block.id,
+                              event.currentTarget.selectionStart
+                            );
+                            if (!newBlockId) return;
+
+                            setBlocks(getDocumentBlocks(getYDoc(docId)));
+                            window.requestAnimationFrame(() => {
+                              const editor = document.getElementById(
+                                `block-${newBlockId}`
+                              ) as HTMLTextAreaElement | null;
+                              editor?.focus();
+                              editor?.setSelectionRange(0, 0);
+                            });
+                          }
+
+                          if (
+                            !isLockedByOther && event.key === 'Backspace' &&
+                            block.type === 'paragraph' &&
+                            event.currentTarget.selectionStart === 0 &&
+                            event.currentTarget.selectionEnd === 0
+                          ) {
+                            const merged = mergeWithPreviousParagraph(
+                              getYDoc(docId),
+                              block.id
+                            );
+                            if (!merged) return;
+
+                            event.preventDefault();
+                            setBlocks(getDocumentBlocks(getYDoc(docId)));
+                            window.requestAnimationFrame(() => {
+                              const editor = document.getElementById(
+                                `block-${merged.blockId}`
+                              ) as HTMLTextAreaElement | null;
+                              editor?.focus();
+                              editor?.setSelectionRange(
+                                merged.cursorOffset,
+                                merged.cursorOffset
+                              );
+                            });
+                          }
+                        }}
+                        rows={block.type === 'heading' ? 2 : 4}
+                      />
+                    </>
+                  )}
+
+                  {block.type === 'code_block' && (
+                    <div>
+                      <label htmlFor={`language-${block.id}`}>
+                        Programming language
+                      </label>
+
+                      <select
+                        id={`language-${block.id}`}
+                        value={language}
+                        onChange={(event) =>
+                          handleLanguageChange(
+                            block.id,
+                            event.target.value,
+                          )
+                        }
+                      >
+                        <option value="javascript">JavaScript</option>
+                        <option value="typescript">TypeScript</option>
+                        <option value="java">Java</option>
+                        <option value="python">Python</option>
+                        <option value="sql">SQL</option>
+                        <option value="json">JSON</option>
+                        <option value="bash">Bash</option>
+                        <option value="html">HTML</option>
+                        <option value="css">CSS</option>
+                        <option value="xml">XML</option>
+                      </select>
+
+                      <label htmlFor={`code-${block.id}`}>
+                        Code editor
+                      </label>
+
+                      <textarea
+                        id={`code-${block.id}`} readOnly={isLockedByOther}
+                        value={block.text}
+                        onSelect={(event) => handleEditorSelection(block.id, event.currentTarget)}
+                        onKeyUp={(event) => handleEditorSelection(block.id, event.currentTarget)}
+                        onMouseUp={(event) => handleEditorSelection(block.id, event.currentTarget)}
+                        onBlur={handleEditorBlur}
+                        onChange={(event) =>
+                          handleBlockChange(
+                            block.id,
+                            event.target.value,
+                          )
+                        }
+                        rows={8}
+                        spellCheck={false}
+                        placeholder="Write your code here..."
+                        style={{
+                          width: '100%',
+                          fontFamily: 'monospace',
+                          whiteSpace: 'pre',
+                        }}
+                      />
+
+                      <p>Syntax highlighted preview:</p>
+
+                      <pre>
+                        <code
+                          className={`language-${language}`}
+                          dangerouslySetInnerHTML={{
+                            __html: getHighlightedCode(
+                              block.text,
+                              language,
+                            ),
+                          }}
+                        />
+                      </pre>
+                    </div>
+                  )}
+
+                  {block.type === 'bullet_list' && (
+                    <div>
+                      <h4>Bullet List</h4>
+
+                      {listItems.map((item, itemIndex) => (
+                        <div key={item.id}>
+                          <label htmlFor={`item-${item.id}`}>
+                            List item {itemIndex + 1}
+                          </label>
+
+                          <input
+                            id={`item-${item.id}`} readOnly={isLockedByOther}
+                            value={item.text}
+                            onChange={(event) =>
+                              handleListItemChange(
+                                block.id,
+                                item.id,
+                                event.target.value,
+                              )
+                            }
+                            onKeyDown={(event) => {
+                              if (!isLockedByOther && event.key === 'Enter') {
+                                event.preventDefault();
+                                handleAddListItem(block.id);
+                              }
+
+                              if (
+                                !isLockedByOther && event.key === 'Backspace' &&
+                                item.text.length === 0
+                              ) {
+                                event.preventDefault();
+                                handleListItemBackspace(
+                                  block.id,
+                                  item.id,
+                                  listItems,
+                                );
+                              }
+                            }}
+                            placeholder="Enter list item..."
+                          />
+
+                          <button
+                            type="button"
+                            disabled={isLockedByOther}
+                            onClick={() => {
+                              if (listItems.length > 1) {
+                                handleListItemBackspace(
+                                  block.id,
+                                  item.id,
+                                  listItems,
+                                );
+                              } else {
+                                handleDeleteBlock(block.id);
+                              }
+                            }}
+                          >
+                            Remove Item
+                          </button>
+                        </div>
+                      ))}
+
+                      <button
+                        type="button"
+                        disabled={isLockedByOther}
+                        onClick={() => handleAddListItem(block.id)}
+                      >
+                        Add List Item
+                      </button>
+                    </div>
+                  )}
+
+                  {block.type !== 'bullet_list' &&
+                    Array.isArray(block.children) &&
+                    renderNestedBlocks(block.children)}
+                  <button
+                    type="button"
+                    onClick={() => handleMoveBlock(block.id, -1)}
+                    disabled={index === 0}
+                  >
+                    Move Up
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleMoveBlock(block.id, 1)}
+                    disabled={isLockedByOther || index === blocks.length - 1}
+                  >
+                    Move Down
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteBlock(block.id)}
+                    disabled={isLockedByOther}
+                  >
+                    Delete Block
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleAddBlockAfter(block.id)}
+                    disabled={isLockedByOther}
+                  >
+                    Add Paragraph Below
+                  </button>
+
+                  </fieldset>
+                  <hr />
+                </div>
+                </MemoizedEditorBlock>
+              );
+            })
+          )}
+
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={saving || isLocalDemo}
+          >
+            {saving ? 'Saving...' : 'Save Document'}
+          </button>
+        </section>
+      )}
+    </main>
+  );
+}
+
+export default EditorPage;
+
+
+
+

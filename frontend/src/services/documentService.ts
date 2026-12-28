@@ -1,0 +1,113 @@
+
+import api from './api';
+import {
+  hydrateYDocFromAST,
+  type ASTNode as YjsASTNode,
+} from '../sync/yDocManager';
+import type * as Y from 'yjs';
+
+export interface ASTNode {
+  id?: string;
+  type: string;
+  children?: ASTNode[] | null;
+  [key: string]: unknown;
+}
+
+export interface DocumentPayload {
+  title: string;
+  content: string;
+}
+
+export interface DocumentSummary {
+  docId: string;
+  title: string;
+  ownerUserId: string;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DocumentResponse extends DocumentSummary {
+  ast: ASTNode;
+  rawContent: string;
+}
+
+const documentService = {
+  async createDocument(
+    title: string,
+    astRoot: ASTNode
+  ): Promise<DocumentResponse> {
+    const response = await api.post('/api/docs', {
+      title,
+      content: JSON.stringify(astRoot),
+    } satisfies DocumentPayload);
+
+    return response.data;
+  },
+
+  async getDocuments(): Promise<DocumentSummary[]> {
+    const response = await api.get('/api/docs');
+    return response.data;
+  },
+
+  async getDocument(docId: string): Promise<DocumentResponse> {
+    const response = await api.get(
+      `/api/docs/${encodeURIComponent(docId)}`
+    );
+
+    return response.data;
+  },
+
+  async loadDocumentIntoYDoc(
+    docId: string,
+    ydoc: Y.Doc
+  ): Promise<DocumentResponse> {
+    const document = await this.getDocument(docId);
+
+    if (!document.ast) {
+      throw new Error('The server response does not contain a document AST.');
+    }
+
+    hydrateYDocFromAST(ydoc, document.ast as YjsASTNode);
+
+    return document;
+  },
+
+  async updateDocument(
+    docId: string,
+    title: string,
+    astRoot: ASTNode
+  ): Promise<DocumentResponse> {
+    const response = await api.put(
+      `/api/documents/${encodeURIComponent(docId)}`,
+      {
+        title,
+        content: JSON.stringify(astRoot),
+      } satisfies DocumentPayload
+    );
+
+    return response.data;
+  },
+
+  async deleteDocument(docId: string): Promise<void> {
+    await api.delete(
+      `/api/documents/${encodeURIComponent(docId)}`
+    );
+  },
+
+  parseDocumentContent(content: string): ASTNode {
+    const parsed: unknown = JSON.parse(content);
+
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      throw new Error('Invalid document AST: expected a JSON object.');
+    }
+
+    return parsed as ASTNode;
+  },
+};
+
+export default documentService;
