@@ -49,6 +49,28 @@ export type LockActionSender = (
   payload?: Record<string, unknown>,
 ) => boolean;
 
+export interface CursorUpdate {
+  blockId: string;
+  anchor: number;
+  focus: number;
+  color?: string;
+}
+
+export interface RemoteCursor {
+  documentId: string;
+  blockId: string;
+  userId: string;
+  displayName?: string;
+  anchor: number;
+  focus: number;
+  color?: string;
+  updatedAt?: number;
+}
+
+export interface CursorActionSender {
+  update: (cursor: CursorUpdate) => boolean;
+  clear: () => boolean;
+}
 export interface LockSnapshotEntry {
   blockId?: string;
   key?: { documentId?: string; blockId?: string };
@@ -83,6 +105,8 @@ interface SyncCallbacks {
   onSnapshot?: (snapshot: YjsSnapshot) => void | Promise<void>;
   onDocumentUpdated?: () => void | Promise<void>;
   onLockConnection?: (sender: LockActionSender | null) => void;
+  onCursorConnection?: (sender: CursorActionSender | null) => void;
+  onCursors?: (cursors: RemoteCursor[]) => void;
   onLockSnapshot?: (locks: LockSnapshotEntry[]) => void;
   onLockEvent?: (event: LockBroadcastEvent) => void;
   onLockConflict?: (conflict: LockConflictMessage) => void;
@@ -139,6 +163,8 @@ export function connectDocumentSync(
   let socket: WebSocket | null = null;
   let retryCount = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  const remoteCursors = new Map<string, RemoteCursor>();
+
   let manuallyClosed = false;
 
   const setStatus = (status: SyncStatus) => {
@@ -222,6 +248,41 @@ export function connectDocumentSync(
       };
 
       callbacks.onLockConnection?.(sendLockAction);
+
+      const sendCursorActions: CursorActionSender = {
+        update: (cursor) => {
+          if (
+            currentSocket.readyState !== WebSocket.OPEN ||
+            socket !== currentSocket
+          ) return false;
+
+          currentSocket.send(JSON.stringify({
+            action: 'cursor-update',
+            documentId: docId,
+            blockId: cursor.blockId,
+            anchor: cursor.anchor,
+            focus: cursor.focus,
+            color: cursor.color || '#2563EB',
+          }));
+
+          return true;
+        },
+        clear: () => {
+          if (
+            currentSocket.readyState !== WebSocket.OPEN ||
+            socket !== currentSocket
+          ) return false;
+
+          currentSocket.send(JSON.stringify({
+            action: 'cursor-clear',
+            documentId: docId,
+          }));
+
+          return true;
+        },
+      };
+
+      callbacks.onCursorConnection?.(sendCursorActions);
     };
 
     currentSocket.onmessage = async (event: MessageEvent) => {
@@ -292,6 +353,51 @@ export function connectDocumentSync(
           return;
         }
 
+        if (message.type === 'CURSOR_SNAPSHOT') {
+          remoteCursors.clear();
+
+          const incoming = Array.isArray(message.cursors)
+            ? message.cursors as RemoteCursor[]
+            : [];
+
+          incoming.forEach((cursor) => {
+            if (
+              cursor &&
+              typeof cursor.userId === 'string' &&
+              typeof cursor.blockId === 'string'
+            ) {
+              remoteCursors.set(cursor.userId, cursor);
+            }
+          });
+
+          callbacks.onCursors?.(Array.from(remoteCursors.values()));
+          return;
+        }
+
+        if (message.type === 'CURSOR_UPDATE') {
+          const cursor = message as RemoteCursor;
+
+          if (
+            typeof cursor.userId === 'string' &&
+            typeof cursor.blockId === 'string' &&
+            typeof cursor.anchor === 'number' &&
+            typeof cursor.focus === 'number'
+          ) {
+            remoteCursors.set(cursor.userId, cursor);
+            callbacks.onCursors?.(Array.from(remoteCursors.values()));
+          }
+
+          return;
+        }
+
+        if (message.type === 'CURSOR_CLEAR') {
+          if (typeof message.userId === 'string') {
+            remoteCursors.delete(message.userId);
+            callbacks.onCursors?.(Array.from(remoteCursors.values()));
+          }
+
+          return;
+        }
         if (message.type === 'LOCK_SNAPSHOT') {
           retryCount = 0;
 
@@ -435,6 +541,9 @@ export function connectDocumentSync(
       if (manuallyClosed || socket !== currentSocket) return;
 
       callbacks.onLockConnection?.(null);
+      callbacks.onCursorConnection?.(null);
+      remoteCursors.clear();
+      callbacks.onCursors?.([]);
       if (event.code === 1003) {
         setStatus('error');
 

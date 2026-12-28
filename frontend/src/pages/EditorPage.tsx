@@ -10,6 +10,9 @@ import {
   type LockSnapshotEntry,
   type LockBroadcastEvent,
   type LockConflictMessage,
+  type CursorActionSender,
+  type CursorUpdate,
+  type RemoteCursor,
 } from '../sync/webSocketSync';
 import { useParams } from 'react-router-dom';
 import hljs from 'highlight.js/lib/core';
@@ -111,8 +114,46 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
   const [lockConflict, setLockConflict] = useState<string>('');
 
   const lockSenderRef = useRef<LockActionSender | null>(null);
+  const cursorSenderRef = useRef<CursorActionSender | null>(null);
+  const [remoteCursors, setRemoteCursors] = useState<RemoteCursor[]>([]);
+  const pendingCursorRef = useRef<CursorUpdate | null>(null);
+  const cursorTimerRef = useRef<number | null>(null);
   const documentLocksRef = useRef(documentLocks);
   documentLocksRef.current = documentLocks;
+
+  const handleEditorSelection = useCallback((
+    blockId: string,
+    element: HTMLTextAreaElement,
+  ) => {
+    const backward = element.selectionDirection === 'backward';
+
+    pendingCursorRef.current = {
+      blockId,
+      anchor: backward ? element.selectionEnd : element.selectionStart,
+      focus: backward ? element.selectionStart : element.selectionEnd,
+      color: '#2563EB',
+    };
+
+    if (cursorTimerRef.current !== null) {
+      window.clearTimeout(cursorTimerRef.current);
+    }
+
+    cursorTimerRef.current = window.setTimeout(() => {
+      cursorTimerRef.current = null;
+      const sender = cursorSenderRef.current;
+      const cursor = pendingCursorRef.current;
+      if (sender && cursor) sender.update(cursor);
+    }, 75);
+  }, []);
+
+  const handleEditorBlur = useCallback(() => {
+    if (cursorTimerRef.current !== null) {
+      window.clearTimeout(cursorTimerRef.current);
+    }
+    cursorTimerRef.current = null;
+    pendingCursorRef.current = null;
+    cursorSenderRef.current?.clear();
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -187,6 +228,14 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
         if (active) lockSenderRef.current = sender;
       },
 
+      onCursorConnection: (sender) => {
+        if (active) cursorSenderRef.current = sender;
+      },
+
+      onCursors: (cursors) => {
+        if (active) setRemoteCursors(cursors);
+      },
+
       onLockSnapshot: (locks) => {
         if (!active) return;
 
@@ -250,6 +299,7 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
 
         if (status !== 'synced') {
           setPresence([]);
+          setRemoteCursors([]);
         }
 
         if (status === 'error') {
@@ -353,6 +403,13 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
 
     return () => {
       active = false;
+      if (cursorTimerRef.current !== null) {
+        window.clearTimeout(cursorTimerRef.current);
+      }
+      cursorTimerRef.current = null;
+      pendingCursorRef.current = null;
+      cursorSenderRef.current = null;
+      setRemoteCursors([]);
       cleanup();
     };
   }, [
@@ -915,6 +972,29 @@ function handleAddParagraph() {
                   }}
                 >
                   <h3>Block {index + 1}</h3>
+                  {remoteCursors
+                    .filter((cursor) =>
+                      cursor.blockId === block.id &&
+                      cursor.userId !== currentUserId
+                    )
+                    .map((cursor) => (
+                      <div
+                        key={cursor.userId}
+                        style={{
+                          margin: '6px 0',
+                          padding: '6px 10px',
+                          borderLeft: `3px solid ${cursor.color || '#2563EB'}`,
+                          background: 'rgba(37, 99, 235, 0.08)',
+                          fontSize: '13px',
+                        }}
+                      >
+                        <strong>{cursor.displayName || 'Collaborator'}</strong>
+                        {' — '}
+                        {cursor.anchor === cursor.focus
+                          ? `caret at ${cursor.focus}`
+                          : `selected ${Math.abs(cursor.focus - cursor.anchor)} characters`}
+                      </div>
+                    ))}
             <button
               type="button"
               onClick={() => handleAcquireBlockLock(block.id)}
@@ -990,6 +1070,10 @@ function handleAddParagraph() {
                         id={`block-${block.id}`}
                         value={block.text}
                         readOnly={isLockedByOther}
+                        onSelect={(event) => handleEditorSelection(block.id, event.currentTarget)}
+                        onKeyUp={(event) => handleEditorSelection(block.id, event.currentTarget)}
+                        onMouseUp={(event) => handleEditorSelection(block.id, event.currentTarget)}
+                        onBlur={handleEditorBlur}
                         onChange={(event) =>
                           handleBlockChange(
                             block.id,
@@ -1084,6 +1168,10 @@ function handleAddParagraph() {
                       <textarea
                         id={`code-${block.id}`} readOnly={isLockedByOther}
                         value={block.text}
+                        onSelect={(event) => handleEditorSelection(block.id, event.currentTarget)}
+                        onKeyUp={(event) => handleEditorSelection(block.id, event.currentTarget)}
+                        onMouseUp={(event) => handleEditorSelection(block.id, event.currentTarget)}
+                        onBlur={handleEditorBlur}
                         onChange={(event) =>
                           handleBlockChange(
                             block.id,
