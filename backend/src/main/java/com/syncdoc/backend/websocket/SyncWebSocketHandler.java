@@ -1,8 +1,8 @@
 package com.syncdoc.backend.websocket;
-
 import com.syncdoc.backend.lock.LockConflictException;
 import com.syncdoc.backend.service.BlockLockService;
 import java.util.Base64;
+import java.util.Locale;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
@@ -11,41 +11,38 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-
 @Component
 public class SyncWebSocketHandler extends TextWebSocketHandler {
-
     private final BlockLockService lockService;
     private final LockSessionRegistry sessionRegistry;
     private final LockEventBroadcaster broadcaster;
     private final YjsStateStore yjsStateStore;
+    private final CursorPresenceRegistry cursorPresenceRegistry;
     private final ObjectMapper objectMapper;
-
     public SyncWebSocketHandler(
             BlockLockService lockService,
             LockSessionRegistry sessionRegistry,
             LockEventBroadcaster broadcaster,
             YjsStateStore yjsStateStore,
+            CursorPresenceRegistry cursorPresenceRegistry,
             ObjectMapper objectMapper
     ) {
         this.lockService = lockService;
         this.sessionRegistry = sessionRegistry;
         this.broadcaster = broadcaster;
         this.yjsStateStore = yjsStateStore;
+        this.cursorPresenceRegistry = cursorPresenceRegistry;
         this.objectMapper = objectMapper;
     }
-
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
         sessionRegistry.register(session, extractAuthenticatedUserId(session));
     }
-
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
         JsonNode root = objectMapper.readTree(message.getPayload());
-        String action = root.path("action").asText();
+        String action = root.path("action").asText("").trim().toUpperCase(Locale.ROOT).replace('-', '_');
         String userId = sessionRegistry.userIdFor(session.getId());
-
         try {
             switch (action) {
                 case "SUBSCRIBE_DOC", "RESYNC_REQUEST" -> {
@@ -53,6 +50,7 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
                     sessionRegistry.subscribe(docId, session.getId());
                     broadcaster.sendSnapshot(session.getId(), docId, lockService.getSnapshot(docId));
                     broadcaster.sendYjsSnapshot(session.getId(), docId, yjsStateStore);
+                    broadcaster.sendCursorSnapshot(session.getId(), docId, cursorPresenceRegistry.snapshot(docId));
                 }
                 case "LOCK_ACQUIRE", "LOCK_RENEW" -> lockService.acquireLock(
                         root.path("documentId").asText(),
@@ -73,7 +71,6 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
                     String updateBase64 = root.path("updateBase64").asText("");
                     String blockId = root.path("blockId").asText("");
                     String clientId = root.path("clientId").asText("");
-
                     if (docId.isBlank() || updateBase64.isBlank()) {
                         broadcaster.sendConflict(session.getId(), "INVALID_YJS_PAYLOAD", "documentId and updateBase64 are required", null);
                         break;
@@ -93,6 +90,40 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
                     yjsStateStore.append(docId, blockId, updateBase64, clientId, userId);
                     broadcaster.broadcastYjsUpdate(docId, blockId, updateBase64, clientId, userId, session.getId());
                 }
+                case "CURSOR_UPDATE" -> {
+                    String docId = root.path("documentId").asText("").trim();
+                    String blockId = root.path("blockId").asText("").trim();
+                    if (docId.isBlank()) {
+                        broadcaster.sendConflict(session.getId(), "INVALID_CURSOR_PAYLOAD", "documentId is required", null);
+                        break;
+                    }
+                    int anchor = root.path("anchor").asInt(0);
+                    int focus = root.path("focus").asInt(anchor);
+                    String color = root.path("color").asText("");
+                    String displayName = extractDisplayName(session, userId);
+                    sessionRegistry.subscribe(docId, session.getId());
+                    CursorPresenceState state = CursorPresenceState.of(
+                            docId, blockId, userId, displayName, anchor, focus, color
+                    );
+                    cursorPresenceRegistry.upsert(session.getId(), state);
+                    broadcaster.broadcastCursorUpdate(state, session.getId());
+                }
+                case "CURSOR_CLEAR" -> {
+                    String docId = root.path("documentId").asText("").trim();
+                    if (docId.isBlank()) {
+                        cursorPresenceRegistry.removeSessionEverywhere(
+                                session.getId(),
+                                (clearedDocId, removed) -> broadcaster.broadcastCursorClear(
+                                        clearedDocId, removed.userId(), "BLUR", session.getId()
+                                )
+                        );
+                    } else {
+                        cursorPresenceRegistry.clearSession(docId, session.getId())
+                                .ifPresent(removed -> broadcaster.broadcastCursorClear(
+                                        docId, removed.userId(), "BLUR", session.getId()
+                                ));
+                    }
+                }
                 case "LOCK_RELEASE" -> lockService.releaseLocksForSession(session.getId(), "EXPLICIT_RELEASE");
                 default -> broadcaster.sendConflict(session.getId(), "UNKNOWN_ACTION", "Unsupported WS action", null);
             }
@@ -104,28 +135,38 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
             }
         }
     }
-
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        String sessionId = session.getId();
-        lockService.releaseLocksForSession(sessionId, "WS_DISCONNECT_" + status.getCode());
-        yjsStateStore.releaseInitializerForSession(sessionId);
-        sessionRegistry.unregister(sessionId);
+        cleanupSession(session, "WS_DISCONNECT_" + status.getCode());
     }
-
     @Override
     public void handleTransportError(WebSocketSession session, @Nullable Throwable exception) {
+        cleanupSession(session, "WS_TRANSPORT_ERROR");
+    }
+    private void cleanupSession(WebSocketSession session, String reason) {
         String sessionId = session.getId();
-        lockService.releaseLocksForSession(sessionId, "WS_TRANSPORT_ERROR");
+        cursorPresenceRegistry.removeSessionEverywhere(
+                sessionId,
+                (docId, removed) -> broadcaster.broadcastCursorClear(docId, removed.userId(), reason, sessionId)
+        );
+        lockService.releaseLocksForSession(sessionId, reason);
         yjsStateStore.releaseInitializerForSession(sessionId);
         sessionRegistry.unregister(sessionId);
     }
-
     private String extractAuthenticatedUserId(WebSocketSession session) {
         Object attr = session.getAttributes().get("userId");
-        if (attr != null) {
+        if (attr != null && !attr.toString().isBlank()) {
             return attr.toString();
         }
         return session.getPrincipal() != null ? session.getPrincipal().getName() : "anonymous";
+    }
+    private String extractDisplayName(WebSocketSession session, String fallbackUserId) {
+        for (String key : new String[]{"displayName", "name", "userName", "email"}) {
+            Object val = session.getAttributes().get(key);
+            if (val != null && !val.toString().isBlank()) {
+                return val.toString();
+            }
+        }
+        return fallbackUserId;
     }
 }
