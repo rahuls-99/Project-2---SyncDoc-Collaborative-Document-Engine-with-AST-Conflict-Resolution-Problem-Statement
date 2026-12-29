@@ -1,6 +1,7 @@
 import BlockLockIndicator from '../components/BlockLockIndicator';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import MemoizedEditorBlock from '../components/MemoizedEditorBlock';
+import RemoteCursorOverlay from '../components/RemoteCursorOverlay';
 import {
   connectDocumentSync,
   type SyncStatus,
@@ -158,6 +159,38 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
   useEffect(() => {
     let active = true;
 
+    if (docId === 'local-preview') {
+      setActiveDocId(docId);
+      setIsLocalDemo(true);
+      setDocumentRevision(null);
+      setTitle('SyncDoc Local Preview');
+      setError('');
+      setMessage('Local preview is ready. Changes are temporary.');
+      setSyncStatus('disconnected');
+
+      const previewDoc = getYDoc(docId);
+
+      if (getDocumentBlocks(previewDoc).length === 0) {
+        addHeading(previewDoc, 1);
+        addParagraph(previewDoc);
+        addCodeBlock(previewDoc, 'javascript');
+        addBulletList(previewDoc);
+
+        const initialBlocks = getDocumentBlocks(previewDoc);
+
+        updateBlockText(previewDoc, initialBlocks[0].id, 'Welcome to SyncDoc');
+        updateBlockText(previewDoc, initialBlocks[1].id, 'This is a local preview. You can edit blocks without a backend connection.');
+        updateBlockText(previewDoc, initialBlocks[2].id, 'const message = "Hello, SyncDoc!";');
+      }
+
+      setBlocks(getDocumentBlocks(previewDoc));
+      setLoading(false);
+
+      return () => {
+        active = false;
+      };
+    }
+
     authService.getCurrentUser()
       .then((user: {
         userId?: string;
@@ -213,6 +246,12 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
     }
 
     let active = true;
+
+    if (docId === 'local-preview') {
+      return () => {
+        active = false;
+      };
+    }
 
     setActiveDocId(docId);
     setLoading(true);
@@ -456,15 +495,25 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
 
     const editor = document.getElementById(selection.id);
 
-    if (editor instanceof HTMLTextAreaElement) {
-      editor.focus();
-      const length = editor.value.length;
-      editor.setSelectionRange(
-        Math.min(selection.start, length),
-        Math.min(selection.end, length),
-        selection.direction,
-      );
+    if (!(editor instanceof HTMLTextAreaElement)) {
+      pendingEditorSelectionRef.current = null;
+      return;
     }
+
+    if (document.activeElement !== editor) {
+      pendingEditorSelectionRef.current = null;
+      return;
+    }
+
+    const length = editor.value.length;
+    const start = Math.min(selection.start, length);
+    const end = Math.min(selection.end, length);
+
+    editor.setSelectionRange(
+      Math.min(start, end),
+      Math.max(start, end),
+      selection.direction,
+    );
 
     pendingEditorSelectionRef.current = null;
   }, [blocks]);
@@ -835,7 +884,7 @@ function handleAddParagraph() {
             border: '1px solid #f5c26b',
           }}
         >
-          Connection lost — blocks are read-only while reconnecting.
+          Connection lost â€” blocks are read-only while reconnecting.
         </div>
       )}
       {isBrowserOnline && syncStatus === 'synced' && (
@@ -961,6 +1010,7 @@ function handleAddParagraph() {
                 >
                 <div
                   key={block.id}
+                  id={`editor-block-${block.id}`}
                   draggable={!isLockedByOther}
                   onDragStart={() => !isLockedByOther && handleDragStart(block.id)}
                   onDragOver={isLockedByOther ? undefined : handleDragOver}
@@ -968,33 +1018,11 @@ function handleAddParagraph() {
                   onDragEnd={() => setDraggedBlockId(null)}
                   style={{
                     opacity: draggedBlockId === block.id ? 0.5 : 1,
+                    position: 'relative',
                     border: draggedBlockId === block.id ? '2px dashed #888' : undefined,
                   }}
                 >
                   <h3>Block {index + 1}</h3>
-                  {remoteCursors
-                    .filter((cursor) =>
-                      cursor.blockId === block.id &&
-                      cursor.userId !== currentUserId
-                    )
-                    .map((cursor) => (
-                      <div
-                        key={cursor.userId}
-                        style={{
-                          margin: '6px 0',
-                          padding: '6px 10px',
-                          borderLeft: `3px solid ${cursor.color || '#2563EB'}`,
-                          background: 'rgba(37, 99, 235, 0.08)',
-                          fontSize: '13px',
-                        }}
-                      >
-                        <strong>{cursor.displayName || 'Collaborator'}</strong>
-                        {' — '}
-                        {cursor.anchor === cursor.focus
-                          ? `caret at ${cursor.focus}`
-                          : `selected ${Math.abs(cursor.focus - cursor.anchor)} characters`}
-                      </div>
-                    ))}
             <button
               type="button"
               onClick={() => handleAcquireBlockLock(block.id)}
@@ -1130,6 +1158,11 @@ function handleAddParagraph() {
                         }}
                         rows={block.type === 'heading' ? 2 : 4}
                       />
+                      <RemoteCursorOverlay
+                        blockId={block.id}
+                        textareaId={`block-${block.id}`}
+                        cursors={[...remoteCursors.filter((cursor) => cursor.blockId === block.id && cursor.userId !== currentUserId)]}
+                      />
                     </>
                   )}
 
@@ -1189,6 +1222,12 @@ function handleAddParagraph() {
                       />
 
                       <p>Syntax highlighted preview:</p>
+                      <RemoteCursorOverlay
+                        blockId={block.id}
+                        textareaId={`code-${block.id}`}
+                        cursors={[...remoteCursors.filter((cursor) => cursor.blockId === block.id && cursor.userId !== currentUserId)]}
+                      />
+
 
                       <pre>
                         <code
@@ -1332,7 +1371,3 @@ function handleAddParagraph() {
 }
 
 export default EditorPage;
-
-
-
-
