@@ -40,7 +40,7 @@ public class DocQueryService {
 
     @Transactional
     public DocDetailResponse createDoc(String title, String content) {
-        User currentUser = resolveCurrentUser();
+        String currentUserId = resolveCurrentUserId();
 
         String safeTitle = (title == null || title.isBlank()) ? "Untitled Document" : title.trim();
         String normalizedContent = (content == null || content.isBlank())
