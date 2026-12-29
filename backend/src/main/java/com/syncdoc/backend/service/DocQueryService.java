@@ -59,22 +59,22 @@ public class DocQueryService {
         return toDetailResponse(saved);
     }
  @Transactional(readOnly = true)
- public List<DocSummaryResponse> listDocs() {
-     String currentUserId = resolveCurrentUserId();
-     return documentRepository.findAll().stream()
-             .filter(d -> currentUserId.equals(d.getOwnerUserId()))
+    public List<DocSummaryResponse> listDocs() {
+        User currentUser = resolveCurrentUser();
+        return documentRepository.findAll().stream()
+                .filter(d -> isOwner(d, currentUser))
              .map(this::toSummaryResponse)
              .toList();
  }
 
  @Transactional(readOnly = true)
- public DocDetailResponse getDocById(String docId) {
-     String currentUserId = resolveCurrentUserId();
+    public DocDetailResponse getDocById(String docId) {
+        User currentUser = resolveCurrentUser();
      Document doc = documentRepository.findByDocId(docId)
              .orElseThrow(() -> new ResponseStatusException(
                      HttpStatus.NOT_FOUND, "Document not found: " + docId));
 
-     if (!currentUserId.equals(doc.getOwnerUserId())) {
+        if (!isOwner(doc, currentUser)) {
          throw new ResponseStatusException(
                  HttpStatus.FORBIDDEN, "You do not have access to document: " + docId);
      }
