@@ -7,3 +7,5 @@ backend/logs/*.log
 target/*.original
 
 node_modules/
+
+newman-day17.xml

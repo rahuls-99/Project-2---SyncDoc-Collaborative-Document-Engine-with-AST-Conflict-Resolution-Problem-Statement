@@ -58,30 +58,30 @@ public class DocQueryService {
         Document saved = documentRepository.save(doc);
         return toDetailResponse(saved);
     }
-
-    @Transactional(readOnly = true)
+ @Transactional(readOnly = true)
     public List<DocSummaryResponse> listDocs() {
-        String currentUserId = resolveCurrentUserId();
+        User currentUser = resolveCurrentUser();
         return documentRepository.findAll().stream()
-                .filter(d -> currentUserId.equals(d.getOwnerUserId()))
-                .map(this::toSummaryResponse)
-                .toList();
-    }
+                .filter(d -> isOwner(d, currentUser))
+             .map(this::toSummaryResponse)
+             .toList();
+ }
 
-    @Transactional(readOnly = true)
+ @Transactional(readOnly = true)
     public DocDetailResponse getDocById(String docId) {
-        String currentUserId = resolveCurrentUserId();
-        Document doc = documentRepository.findByDocId(docId)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Document not found: " + docId));
+        User currentUser = resolveCurrentUser();
+     Document doc = documentRepository.findByDocId(docId)
+             .orElseThrow(() -> new ResponseStatusException(
+                     HttpStatus.NOT_FOUND, "Document not found: " + docId));
 
-        if (!currentUserId.equals(doc.getOwnerUserId())) {
-            throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN, "You do not have access to document: " + docId);
-        }
+        if (!isOwner(doc, currentUser)) {
+         throw new ResponseStatusException(
+                 HttpStatus.FORBIDDEN, "You do not have access to document: " + docId);
+     }
 
-        return toDetailResponse(doc);
-    }
+     return toDetailResponse(doc);
+ }
+
 
     private void runValidatorIfAvailable(String content) {
         if (astValidator == null) {
