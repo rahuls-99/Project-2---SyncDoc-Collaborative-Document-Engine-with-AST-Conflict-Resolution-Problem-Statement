@@ -1,0 +1,150 @@
+{
+  "info": {
+    "name": "SyncDoc Day 17 Export Contract",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:8080" },
+    { "key": "email", "value": "day17.verify@syncdoc.local" },
+    { "key": "password", "value": "ChangeMe123!" },
+    { "key": "docId", "value": "DOC-5B81AB2751" },
+    { "key": "token", "value": "" },
+    { "key": "pdfEtag", "value": "" },
+    { "key": "htmlEtag", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "1. Health Check",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/health" },
+      "event": [{
+        "listen": "test",
+        "script": { "exec": [
+          "pm.test('Status 200', () => pm.response.to.have.status(200));",
+          "pm.test('Service UP', () => pm.expect(pm.response.json().status).to.eql('UP'));"
+        ]}
+      }]
+    },
+    {
+      "name": "2. Login & Save JWT",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"email\":\"{{email}}\",\"password\":\"{{password}}\"}" },
+        "url": "{{baseUrl}}/api/auth/login"
+      },
+      "event": [{
+        "listen": "test",
+        "script": { "exec": [
+          "pm.test('Status 200', () => pm.response.to.have.status(200));",
+          "const authPayload = pm.response.json();",
+          "const jwt = authPayload.token || authPayload.accessToken || (authPayload.data && authPayload.data.token);",
+          "pm.expect(jwt).to.be.a('string').and.not.empty;",
+          "pm.collectionVariables.set('token', jwt);"
+        ]}
+      }]
+    },
+    {
+      "name": "3. Export PDF + Save ETag",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/docs/{{docId}}/export?format=pdf"
+      },
+      "event": [{
+        "listen": "test",
+        "script": { "exec": [
+          "pm.test('Status 200', () => pm.response.to.have.status(200));",
+          "pm.expect(pm.response.headers.get('Content-Type')).to.include('application/pdf');",
+          "pm.expect(pm.response.headers.get('Content-Disposition')).to.include('attachment;');",
+          "const etag = pm.response.headers.get('ETag');",
+          "pm.expect(etag).to.be.a('string').and.match(/^\"?pdf-/i);",
+          "pm.collectionVariables.set('pdfEtag', etag);"
+        ]}
+      }]
+    },
+    {
+      "name": "4. Export HTML + Save ETag",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/docs/{{docId}}/export?format=html"
+      },
+      "event": [{
+        "listen": "test",
+        "script": { "exec": [
+          "pm.test('Status 200', () => pm.response.to.have.status(200));",
+          "pm.expect(pm.response.headers.get('Content-Type')).to.include('text/html');",
+          "pm.expect(pm.response.headers.get('X-Content-Type-Options')).to.eql('nosniff');",
+          "const etag = pm.response.headers.get('ETag');",
+          "pm.expect(etag).to.be.a('string').and.match(/^\"?html-/i);",
+          "pm.expect(etag).to.not.eql(pm.collectionVariables.get('pdfEtag'));",
+          "pm.collectionVariables.set('htmlEtag', etag);"
+        ]}
+      }]
+    },
+    {
+      "name": "5. Cross-Format ETag Check (HTML -> PDF != 304)",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{token}}" },
+          { "key": "If-None-Match", "value": "{{htmlEtag}}" }
+        ],
+        "url": "{{baseUrl}}/api/docs/{{docId}}/export?format=pdf"
+      },
+      "event": [{
+        "listen": "test",
+        "script": { "exec": [
+          "pm.test('Not 304 across formats', () => pm.expect(pm.response.code).to.not.eql(304));",
+          "pm.test('Status 200', () => pm.response.to.have.status(200));"
+        ]}
+      }]
+    },
+    {
+      "name": "6. Same-Format ETag Replay -> 304",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{token}}" },
+          { "key": "If-None-Match", "value": "{{pdfEtag}}" }
+        ],
+        "url": "{{baseUrl}}/api/docs/{{docId}}/export?format=pdf"
+      },
+      "event": [{
+        "listen": "test",
+        "script": { "exec": [
+          "pm.test('Status 304 Not Modified', () => pm.response.to.have.status(304));"
+        ]}
+      }]
+    },
+    {
+      "name": "7. Invalid Format -> 400",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/docs/{{docId}}/export?format=xml"
+      },
+      "event": [{
+        "listen": "test",
+        "script": { "exec": [
+          "pm.test('Status 400 Bad Request', () => pm.response.to.have.status(400));"
+        ]}
+      }]
+    },
+    {
+      "name": "8. Legacy PDF Route -> 200",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/documents/{{docId}}/pdf"
+      },
+      "event": [{
+        "listen": "test",
+        "script": { "exec": [
+          "pm.test('Status 200', () => pm.response.to.have.status(200));",
+          "pm.test('Non-empty PDF body', () => pm.expect(pm.response.responseSize).to.be.greaterThan(200));"
+        ]}
+      }]
+    }
+  ]
+}
