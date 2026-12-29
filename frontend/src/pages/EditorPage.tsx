@@ -405,20 +405,31 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
           setTitle(document.title);
           setDocumentRevision(document.revision);
 
-          if (!snapshot.initialized && snapshot.shouldInitialize) {
+          const currentBlocks = getDocumentBlocks(ydoc);
+
+          if (
+            currentBlocks.length === 0 &&
+            Array.isArray(document.ast.children) &&
+            document.ast.children.length > 0
+          ) {
             hydrateYDocFromAST(
               ydoc,
               document.ast as YjsASTNode,
+              true,
             );
+          }
 
-            setMessage('Document initialized. Live synchronization is active.');
+          const loadedBlocks = getDocumentBlocks(ydoc);
+          setBlocks(loadedBlocks);
+
+          if (loadedBlocks.length > 0) {
+            setMessage('Document synchronized successfully.');
           } else if (!snapshot.initialized && !snapshot.shouldInitialize) {
             setMessage('Waiting for the elected tab to initialize the document.');
           } else {
-            setMessage('Document synchronized successfully.');
+            setMessage('Document is empty and ready for editing.');
           }
 
-          setBlocks(getDocumentBlocks(ydoc));
           setLoading(false);
 
           console.log('[SyncDoc] Snapshot initialization decision:', {
