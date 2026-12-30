@@ -220,6 +220,7 @@ const exportCacheRef = useRef<
   const [currentUserName, setCurrentUserName] = useState('You');
   const [documentLocks, setDocumentLocks] = useState<Map<string, LockSnapshotEntry>>(new Map());
   const [lockConflict, setLockConflict] = useState<string>('');
+  const pendingLockRequestsRef = useRef<Set<string>>(new Set());
 
   const [formatSelection, setFormatSelection] = useState<{
     blockId: string;
@@ -462,12 +463,14 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
           if (blockId) next.set(blockId, lock);
         });
 
+        pendingLockRequestsRef.current.clear();
         setDocumentLocks(next);
         documentLocksRef.current = next;
       },
 
       onLockEvent: (event: LockBroadcastEvent) => {
         if (!active || !event.blockId) return;
+        pendingLockRequestsRef.current.delete(event.blockId);
 
         setDocumentLocks((previous) => {
           const next = new Map(previous);
@@ -721,6 +724,16 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
   }, [docId]);
 
   const handleAcquireBlockLock = useCallback((blockId: string) => {
+    const existingLock = documentLocksRef.current.get(blockId);
+
+    if (
+      existingLock?.ownerId === currentUserIdRef.current ||
+      (existingLock?.ownerId && existingLock.ownerId !== currentUserIdRef.current) ||
+      pendingLockRequestsRef.current.has(blockId)
+    ) {
+      return;
+    }
+
     const sender = lockSenderRef.current;
 
     if (!sender) {
@@ -728,14 +741,34 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
       return;
     }
 
+    pendingLockRequestsRef.current.add(blockId);
     const sent = sender('LOCK_ACQUIRE', { blockId });
 
     if (sent) {
       setLockConflict('');
       setMessage('Lock request sent. Waiting for confirmation...');
     } else {
+      pendingLockRequestsRef.current.delete(blockId);
       setLockConflict('Unable to send lock request. Check the connection.');
     }
+  }, []);
+
+  const handleReleaseBlockLock = useCallback((blockId: string) => {
+    pendingLockRequestsRef.current.delete(blockId);
+    const lock = documentLocksRef.current.get(blockId);
+
+    if (
+      lock?.ownerId !== currentUserIdRef.current ||
+      typeof lock.lockToken !== 'string' ||
+      !lock.lockToken
+    ) {
+      return;
+    }
+
+    lockSenderRef.current?.('LOCK_RELEASE', {
+      blockId,
+      lockToken: lock.lockToken,
+    });
   }, []);
   const handleBlockChange = useCallback((blockId: string, text: string) => {
     if (!docId) return;
@@ -1205,10 +1238,19 @@ function handleAddParagraph() {
                 <div
                   key={block.id}
                   id={`editor-block-${block.id}`}
-                  draggable={!isLockedByOther}
-                  onDragStart={() => !isLockedByOther && handleDragStart(block.id)}
-                  onDragOver={isLockedByOther ? undefined : handleDragOver}
-                  onDrop={() => !isLockedByOther && handleDrop(block.id)}
+                  onFocusCapture={() => handleAcquireBlockLock(block.id)}
+                  onBlurCapture={(event) => {
+                    const nextTarget = event.relatedTarget;
+                    if (
+                      nextTarget instanceof Node &&
+                      event.currentTarget.contains(nextTarget)
+                    ) return;
+                    handleReleaseBlockLock(block.id);
+                  }}
+                  draggable={isLockedByMe}
+                  onDragStart={() => isLockedByMe && handleDragStart(block.id)}
+                  onDragOver={isLockedByMe ? handleDragOver : undefined}
+                  onDrop={() => isLockedByMe && handleDrop(block.id)}
                   onDragEnd={() => setDraggedBlockId(null)}
                   style={{
                     opacity: draggedBlockId === block.id ? 0.5 : 1,
@@ -1335,7 +1377,7 @@ function handleAddParagraph() {
                       <textarea
                         id={`block-${block.id}`}
                         value={block.text}
-                        readOnly={isLockedByOther}
+                        readOnly={!isLockedByMe}
                         onSelect={(event) => handleEditorSelection(block.id, event.currentTarget)}
                         onKeyUp={(event) => handleEditorSelection(block.id, event.currentTarget)}
                         onMouseUp={(event) => handleEditorSelection(block.id, event.currentTarget)}
@@ -1455,7 +1497,7 @@ function handleAddParagraph() {
                       </label>
 
                       <textarea
-                        id={`code-${block.id}`} readOnly={isLockedByOther}
+                        id={`code-${block.id}`} readOnly={!isLockedByMe}
                         value={block.text}
                         onSelect={(event) => handleEditorSelection(block.id, event.currentTarget)}
                         onKeyUp={(event) => handleEditorSelection(block.id, event.currentTarget)}
@@ -1510,7 +1552,7 @@ function handleAddParagraph() {
                           </label>
 
                           <input
-                            id={`item-${item.id}`} readOnly={isLockedByOther}
+                            id={`item-${item.id}`} readOnly={!isLockedByMe}
                             value={item.text}
                             onChange={(event) =>
                               handleListItemChange(
@@ -1542,7 +1584,7 @@ function handleAddParagraph() {
 
                           <button
                             type="button"
-                            disabled={isLockedByOther}
+                            disabled={!isLockedByMe}
                             onClick={() => {
                               if (listItems.length > 1) {
                                 handleListItemBackspace(
@@ -1562,7 +1604,7 @@ function handleAddParagraph() {
 
                       <button
                         type="button"
-                        disabled={isLockedByOther}
+                        disabled={!isLockedByMe}
                         onClick={() => handleAddListItem(block.id)}
                       >
                         Add List Item
@@ -1592,7 +1634,7 @@ function handleAddParagraph() {
                   <button
                     type="button"
                     onClick={() => handleDeleteBlock(block.id)}
-                    disabled={isLockedByOther}
+                    disabled={!isLockedByMe}
                   >
                     Delete Block
                   </button>
@@ -1600,7 +1642,7 @@ function handleAddParagraph() {
                   <button
                     type="button"
                     onClick={() => handleAddBlockAfter(block.id)}
-                    disabled={isLockedByOther}
+                    disabled={!isLockedByMe}
                   >
                     Add Paragraph Below
                   </button>
