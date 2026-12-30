@@ -215,6 +215,8 @@ const exportCacheRef = useRef<
   }, []);
   const [presence, setPresence] = useState<PresenceMetadata[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const currentUserIdRef = useRef<string | null>(null);
+  currentUserIdRef.current = currentUserId;
   const [currentUserName, setCurrentUserName] = useState('You');
   const [documentLocks, setDocumentLocks] = useState<Map<string, LockSnapshotEntry>>(new Map());
   const [lockConflict, setLockConflict] = useState<string>('');
@@ -626,6 +628,19 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
       }
       cursorTimerRef.current = null;
       pendingCursorRef.current = null;
+      documentLocksRef.current.forEach((lock, blockId) => {
+        if (
+          lock.ownerId === currentUserIdRef.current &&
+          typeof lock.lockToken === 'string' &&
+          lock.lockToken.length > 0
+        ) {
+          lockSenderRef.current?.('LOCK_RELEASE', {
+            blockId,
+            lockToken: lock.lockToken,
+          });
+        }
+      });
+      lockSenderRef.current = null;
       cursorSenderRef.current = null;
       setRemoteCursors([]);
       cleanup();
