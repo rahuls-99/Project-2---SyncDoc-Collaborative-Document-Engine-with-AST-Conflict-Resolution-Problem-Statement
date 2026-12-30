@@ -1,8 +1,12 @@
 package com.syncdoc.backend.websocket;
+
 import com.syncdoc.backend.lock.LockConflictException;
 import com.syncdoc.backend.service.BlockLockService;
+import com.syncdoc.backend.service.CrdtPersistenceWorker;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
@@ -11,20 +15,25 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+
 @Component
 public class SyncWebSocketHandler extends TextWebSocketHandler {
+
     private final BlockLockService lockService;
     private final LockSessionRegistry sessionRegistry;
     private final LockEventBroadcaster broadcaster;
     private final YjsStateStore yjsStateStore;
     private final CursorPresenceRegistry cursorPresenceRegistry;
+    private final CrdtPersistenceWorker crdtPersistenceWorker;
     private final ObjectMapper objectMapper;
+
     public SyncWebSocketHandler(
             BlockLockService lockService,
             LockSessionRegistry sessionRegistry,
             LockEventBroadcaster broadcaster,
             YjsStateStore yjsStateStore,
             CursorPresenceRegistry cursorPresenceRegistry,
+            CrdtPersistenceWorker crdtPersistenceWorker,
             ObjectMapper objectMapper
     ) {
         this.lockService = lockService;
@@ -32,12 +41,15 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
         this.broadcaster = broadcaster;
         this.yjsStateStore = yjsStateStore;
         this.cursorPresenceRegistry = cursorPresenceRegistry;
+        this.crdtPersistenceWorker = crdtPersistenceWorker;
         this.objectMapper = objectMapper;
     }
+
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
         sessionRegistry.register(session, extractAuthenticatedUserId(session));
     }
+
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
         JsonNode root = objectMapper.readTree(message.getPayload());
@@ -135,24 +147,37 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
             }
         }
     }
+
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         cleanupSession(session, "WS_DISCONNECT_" + status.getCode());
     }
+
     @Override
     public void handleTransportError(WebSocketSession session, @Nullable Throwable exception) {
         cleanupSession(session, "WS_TRANSPORT_ERROR");
     }
+
     private void cleanupSession(WebSocketSession session, String reason) {
         String sessionId = session.getId();
+        Set<String> candidateDocs = new HashSet<>();
         cursorPresenceRegistry.removeSessionEverywhere(
                 sessionId,
-                (docId, removed) -> broadcaster.broadcastCursorClear(docId, removed.userId(), reason, sessionId)
+                (docId, removed) -> {
+                    candidateDocs.add(docId);
+                    broadcaster.broadcastCursorClear(docId, removed.userId(), reason, sessionId);
+                }
         );
         lockService.releaseLocksForSession(sessionId, reason);
         yjsStateStore.releaseInitializerForSession(sessionId);
         sessionRegistry.unregister(sessionId);
+        for (String docId : candidateDocs) {
+            if (cursorPresenceRegistry.snapshot(docId).isEmpty()) {
+                crdtPersistenceWorker.flushOnLastDisconnect(docId);
+            }
+        }
     }
+
     private String extractAuthenticatedUserId(WebSocketSession session) {
         Object attr = session.getAttributes().get("userId");
         if (attr != null && !attr.toString().isBlank()) {
@@ -160,6 +185,7 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
         }
         return session.getPrincipal() != null ? session.getPrincipal().getName() : "anonymous";
     }
+
     private String extractDisplayName(WebSocketSession session, String fallbackUserId) {
         for (String key : new String[]{"displayName", "name", "userName", "email"}) {
             Object val = session.getAttributes().get(key);
