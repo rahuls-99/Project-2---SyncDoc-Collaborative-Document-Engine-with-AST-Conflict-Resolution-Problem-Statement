@@ -32,7 +32,7 @@ if (-not $mysqlExe -and (Test-Path "C:\Program Files\MySQL\MySQL Server 8.0\bin\
     $mysqlExe = "C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe"
 }
 if ($mysqlExe) {
-    $pass = if ($DbPassword) { $DbPassword } elseif ($env:DB_PASSWORD) { $env:DB_PASSWORD } else { "Rahul@2004" }
+    $pass = if ($DbPassword) { $DbPassword } elseif ($env:DB_PASSWORD) { $env:DB_PASSWORD } else { "" }
     $env:MYSQL_PWD = $pass
     & $mysqlExe -u root -e "SHOW STATUS LIKE 'Threads_connected'; SELECT COUNT(*) AS docs FROM syncdoc_db.documents;"
     Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
