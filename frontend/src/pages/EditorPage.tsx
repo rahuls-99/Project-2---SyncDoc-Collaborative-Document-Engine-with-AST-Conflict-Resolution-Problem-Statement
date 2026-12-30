@@ -51,6 +51,7 @@ import {
   getDocumentBlocks,
   getASTFromYDoc,
   updateBlockText,
+  updateBlockMarks,
   addParagraph,
   addHeading,
   addBlockAfter,
@@ -74,6 +75,13 @@ function EditorPage() {
 const [isLocalDemo, setIsLocalDemo] = useState(false);
 const [documentRevision, setDocumentRevision] = useState<number | null>(null);
 
+const [exportFormat, setExportFormat] = useState<'pdf' | 'html'>('pdf');
+const [exporting, setExporting] = useState(false);
+
+const exportCacheRef = useRef<
+  Record<string, { blob: Blob; etag?: string }>
+>({});
+
   const {
     setActiveDocId,
     title,
@@ -89,6 +97,76 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
     message,
     setMessage,
   } = useEditor();
+  const handleExport = useCallback(async () => {
+    if (!docId || isLocalDemo || exporting) return;
+
+    const cacheKey = `${docId}:${exportFormat}`;
+
+    setExporting(true);
+    setError('');
+    setMessage('');
+
+    try {
+      const cached = exportCacheRef.current[cacheKey];
+
+      const result = await documentService.exportDocument(
+        docId,
+        exportFormat,
+        cached?.etag,
+      );
+
+      const blob = result.blob ?? cached?.blob;
+
+      if (!blob) {
+        throw new Error('The server returned no export file.');
+      }
+
+      exportCacheRef.current[cacheKey] = {
+        blob,
+        etag: result.etag,
+      };
+
+      const downloadUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+
+      const safeTitle = (title || 'SyncDoc Document')
+        .replace(/[<>:"/\\|?*]/g, '-')
+        .trim();
+
+      link.href = downloadUrl;
+      link.download = `${safeTitle}.${exportFormat}`;
+
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      window.setTimeout(() => {
+        URL.revokeObjectURL(downloadUrl);
+      }, 1000);
+
+      setMessage(
+        `${exportFormat.toUpperCase()} export downloaded successfully.`,
+      );
+    } catch (exportError) {
+      console.error('Document export failed:', exportError);
+
+      setError(
+        exportError instanceof Error
+          ? exportError.message
+          : 'Unable to export this document.',
+      );
+    } finally {
+      setExporting(false);
+    }
+  }, [
+    docId,
+    isLocalDemo,
+    exporting,
+    exportFormat,
+    title,
+    setError,
+    setMessage,
+  ]);
 
   const [draggedBlockId, setDraggedBlockId] = useState<string | null>(null);
   const draggedBlockIdRef = useRef(draggedBlockId);
@@ -114,6 +192,13 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
   const [documentLocks, setDocumentLocks] = useState<Map<string, LockSnapshotEntry>>(new Map());
   const [lockConflict, setLockConflict] = useState<string>('');
 
+  const [formatSelection, setFormatSelection] = useState<{
+    blockId: string;
+    start: number;
+    end: number;
+    direction: 'forward' | 'backward' | 'none';
+  } | null>(null);
+
   const lockSenderRef = useRef<LockActionSender | null>(null);
   const cursorSenderRef = useRef<CursorActionSender | null>(null);
   const [remoteCursors, setRemoteCursors] = useState<RemoteCursor[]>([]);
@@ -127,6 +212,12 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
     element: HTMLTextAreaElement,
   ) => {
     const backward = element.selectionDirection === 'backward';
+    setFormatSelection({
+      blockId,
+      start: element.selectionStart,
+      end: element.selectionEnd,
+      direction: element.selectionDirection,
+    });
 
     pendingCursorRef.current = {
       blockId,
@@ -146,6 +237,64 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
       if (sender && cursor) sender.update(cursor);
     }, 75);
   }, []);
+
+  const applyFormattingMark = useCallback((
+    type: 'bold' | 'italic' | 'code',
+    selectionOverride?: { blockId: string; start: number; end: number }
+  ) => {
+    const selection = selectionOverride ?? formatSelection;
+
+    if (
+      !docId ||
+      !selection ||
+      selection.start >= selection.end
+    ) return;
+
+    const lock = documentLocks.get(selection.blockId);
+    if (lock?.ownerId && lock.ownerId !== currentUserId) return;
+
+    const ydoc = getYDoc(docId);
+    const block = getDocumentBlocks(ydoc).find(
+      (item) => item.id === selection.blockId
+    );
+
+    if (!block) return;
+
+    const marks = block.marks ?? [];
+    const alreadyMarked = marks.some(
+      (mark) =>
+        mark.type === type &&
+        mark.start <= selection.start &&
+        mark.end >= selection.end
+    );
+
+    const updatedMarks = alreadyMarked
+      ? marks.flatMap((mark) => {
+          if (
+            mark.type !== type ||
+            mark.end <= selection.start ||
+            mark.start >= selection.end
+          ) return [mark];
+
+          const pieces = [];
+          if (mark.start < selection.start) {
+            pieces.push({ ...mark, end: selection.start });
+          }
+          if (mark.end > selection.end) {
+            pieces.push({ ...mark, start: selection.end });
+          }
+          return pieces;
+        })
+      : [...marks, {
+          type,
+          start: selection.start,
+          end: selection.end,
+        }];
+
+    updateBlockMarks(ydoc, selection.blockId, updatedMarks);
+    setBlocks(getDocumentBlocks(ydoc));
+    setMessage('');
+  }, [docId, formatSelection, documentLocks, currentUserId, setBlocks]);
 
   const handleEditorBlur = useCallback(() => {
     if (cursorTimerRef.current !== null) {
@@ -1048,6 +1197,50 @@ function handleAddParagraph() {
             {blockLock && (
               <BlockLockIndicator lockedBy={lockOwnerName} />
             )}
+            {(block.type === 'paragraph' || block.type === 'heading') && (
+              <div
+                role="toolbar"
+                aria-label="Text formatting"
+                style={{ display: 'flex', gap: '6px', margin: '10px 0' }}
+              >
+                {(['bold', 'italic', 'code'] as const).map((format) => {
+                  const active = Boolean(
+                    formatSelection?.blockId === block.id &&
+                    formatSelection.start < formatSelection.end &&
+                    (block.marks ?? []).some(
+                      (mark) =>
+                        mark.type === format &&
+                        mark.start <= formatSelection.start &&
+                        mark.end >= formatSelection.end
+                    )
+                  );
+
+                  return (
+                    <button
+                      key={format}
+                      type="button"
+                      disabled={
+                        isLockedByOther ||
+                        formatSelection?.blockId !== block.id ||
+                        !formatSelection ||
+                        formatSelection.start >= formatSelection.end
+                      }
+                      aria-pressed={active}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => applyFormattingMark(format)}
+                      style={{
+                        fontWeight: active ? 'bold' : 'normal',
+                        background: active ? '#dbeafe' : undefined,
+                      }}
+                    >
+                      {format === 'bold' ? 'Bold' :
+                       format === 'italic' ? 'Italic' : 'Inline Code'}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <fieldset style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
 
                   {(block.type === 'paragraph' ||
@@ -1121,6 +1314,24 @@ function handleAddParagraph() {
                         }
                         onKeyDown={(event) => {
                           if (!docId) return;
+                          if (
+                            !isLockedByOther &&
+                            (event.ctrlKey || event.metaKey) &&
+                            ['b', 'i', 'x'].includes(event.key.toLowerCase()) &&
+                            (event.key.toLowerCase() !== 'x' || event.shiftKey)
+                          ) {
+                            event.preventDefault();
+
+                            const key = event.key.toLowerCase();
+                            const format = key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'code';
+                            const editor = event.currentTarget;
+
+                            applyFormattingMark(format, {
+                              blockId: block.id,
+                              start: editor.selectionStart,
+                              end: editor.selectionEnd,
+                            });
+                          }
 
                           if (!isLockedByOther && event.key === 'Enter' && !event.shiftKey) {
                             event.preventDefault();
@@ -1368,13 +1579,37 @@ function handleAddParagraph() {
             })
           )}
 
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving || isLocalDemo}
-          >
-            {saving ? 'Saving...' : 'Save Document'}
-          </button>
+                   <div style={{ marginTop: '20px', display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <label htmlFor="export-format">Export format:</label>
+
+            <select
+              id="export-format"
+              value={exportFormat}
+              onChange={(event) =>
+                setExportFormat(event.target.value as 'pdf' | 'html')
+              }
+              disabled={exporting || isLocalDemo}
+            >
+              <option value="pdf">PDF</option>
+              <option value="html">HTML</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={handleExport}
+              disabled={exporting || isLocalDemo || loading || !docId}
+            >
+              {exporting ? 'Exporting...' : 'Export Document'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving || isLocalDemo}
+            >
+              {saving ? 'Saving...' : 'Save Document'}
+            </button>
+          </div>
         </section>
       )}
     </main>

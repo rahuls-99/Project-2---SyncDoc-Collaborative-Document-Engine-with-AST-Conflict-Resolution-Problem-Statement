@@ -95,6 +95,27 @@ const documentService = {
     );
   },
 
+  async exportDocument(
+    docId: string,
+    format: 'pdf' | 'html',
+    etag?: string
+  ): Promise<{ blob: Blob | null; etag?: string }> {
+    const response = await api.get(
+      `/api/docs/${encodeURIComponent(docId)}/export`,
+      {
+        params: { format },
+        responseType: 'blob',
+        headers: etag ? { 'If-None-Match': etag } : {},
+        validateStatus: (status) =>
+          (status >= 200 && status < 300) || status === 304,
+      }
+    );
+
+    return {
+      blob: response.status === 304 ? null : response.data,
+      etag: response.headers.etag ?? etag,
+    };
+  },
   parseDocumentContent(content: string): ASTNode {
     const parsed: unknown = JSON.parse(content);
 
