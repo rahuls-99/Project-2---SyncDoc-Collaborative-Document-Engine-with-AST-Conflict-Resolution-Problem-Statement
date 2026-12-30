@@ -1,6 +1,7 @@
 import BlockLockIndicator from '../components/BlockLockIndicator';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import MemoizedEditorBlock from '../components/MemoizedEditorBlock';
+import RemoteCursorOverlay from '../components/RemoteCursorOverlay';
 import {
   connectDocumentSync,
   type SyncStatus,
@@ -50,6 +51,7 @@ import {
   getDocumentBlocks,
   getASTFromYDoc,
   updateBlockText,
+  updateBlockMarks,
   addParagraph,
   addHeading,
   addBlockAfter,
@@ -67,11 +69,45 @@ import {
   deleteListItem,
   type ListItem,
 } from '../sync/yDocManager';
+function getDocumentAST(
+  document: Awaited<ReturnType<typeof documentService.getDocument>>,
+): YjsASTNode {
+  const ast = document.ast;
 
+  if (ast && Array.isArray(ast.children) && ast.children.length > 0) {
+    return ast as YjsASTNode;
+  }
+
+  const rawContent =
+    typeof document.rawContent === 'string'
+      ? document.rawContent.trim()
+      : '';
+
+  if (rawContent) {
+    const parsed = documentService.parseDocumentContent(rawContent);
+
+    if (Array.isArray(parsed.children)) {
+      return parsed as YjsASTNode;
+    }
+  }
+
+  if (ast && Array.isArray(ast.children)) {
+    return ast as YjsASTNode;
+  }
+
+  throw new Error('Document has neither a valid AST nor usable rawContent.');
+}
 function EditorPage() {
   const { docId } = useParams<{ docId: string }>();
 const [isLocalDemo, setIsLocalDemo] = useState(false);
 const [documentRevision, setDocumentRevision] = useState<number | null>(null);
+
+const [exportFormat, setExportFormat] = useState<'pdf' | 'html'>('pdf');
+const [exporting, setExporting] = useState(false);
+
+const exportCacheRef = useRef<
+  Record<string, { blob: Blob; etag?: string }>
+>({});
 
   const {
     setActiveDocId,
@@ -88,6 +124,76 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
     message,
     setMessage,
   } = useEditor();
+  const handleExport = useCallback(async () => {
+    if (!docId || isLocalDemo || exporting) return;
+
+    const cacheKey = `${docId}:${exportFormat}`;
+
+    setExporting(true);
+    setError('');
+    setMessage('');
+
+    try {
+      const cached = exportCacheRef.current[cacheKey];
+
+      const result = await documentService.exportDocument(
+        docId,
+        exportFormat,
+        cached?.etag,
+      );
+
+      const blob = result.blob ?? cached?.blob;
+
+      if (!blob) {
+        throw new Error('The server returned no export file.');
+      }
+
+      exportCacheRef.current[cacheKey] = {
+        blob,
+        etag: result.etag,
+      };
+
+      const downloadUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+
+      const safeTitle = (title || 'SyncDoc Document')
+        .replace(/[<>:"/\\|?*]/g, '-')
+        .trim();
+
+      link.href = downloadUrl;
+      link.download = `${safeTitle}.${exportFormat}`;
+
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      window.setTimeout(() => {
+        URL.revokeObjectURL(downloadUrl);
+      }, 1000);
+
+      setMessage(
+        `${exportFormat.toUpperCase()} export downloaded successfully.`,
+      );
+    } catch (exportError) {
+      console.error('Document export failed:', exportError);
+
+      setError(
+        exportError instanceof Error
+          ? exportError.message
+          : 'Unable to export this document.',
+      );
+    } finally {
+      setExporting(false);
+    }
+  }, [
+    docId,
+    isLocalDemo,
+    exporting,
+    exportFormat,
+    title,
+    setError,
+    setMessage,
+  ]);
 
   const [draggedBlockId, setDraggedBlockId] = useState<string | null>(null);
   const draggedBlockIdRef = useRef(draggedBlockId);
@@ -113,6 +219,13 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
   const [documentLocks, setDocumentLocks] = useState<Map<string, LockSnapshotEntry>>(new Map());
   const [lockConflict, setLockConflict] = useState<string>('');
 
+  const [formatSelection, setFormatSelection] = useState<{
+    blockId: string;
+    start: number;
+    end: number;
+    direction: 'forward' | 'backward' | 'none';
+  } | null>(null);
+
   const lockSenderRef = useRef<LockActionSender | null>(null);
   const cursorSenderRef = useRef<CursorActionSender | null>(null);
   const [remoteCursors, setRemoteCursors] = useState<RemoteCursor[]>([]);
@@ -126,6 +239,12 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
     element: HTMLTextAreaElement,
   ) => {
     const backward = element.selectionDirection === 'backward';
+    setFormatSelection({
+      blockId,
+      start: element.selectionStart,
+      end: element.selectionEnd,
+      direction: element.selectionDirection,
+    });
 
     pendingCursorRef.current = {
       blockId,
@@ -146,6 +265,64 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
     }, 75);
   }, []);
 
+  const applyFormattingMark = useCallback((
+    type: 'bold' | 'italic' | 'code',
+    selectionOverride?: { blockId: string; start: number; end: number }
+  ) => {
+    const selection = selectionOverride ?? formatSelection;
+
+    if (
+      !docId ||
+      !selection ||
+      selection.start >= selection.end
+    ) return;
+
+    const lock = documentLocks.get(selection.blockId);
+    if (lock?.ownerId && lock.ownerId !== currentUserId) return;
+
+    const ydoc = getYDoc(docId);
+    const block = getDocumentBlocks(ydoc).find(
+      (item) => item.id === selection.blockId
+    );
+
+    if (!block) return;
+
+    const marks = block.marks ?? [];
+    const alreadyMarked = marks.some(
+      (mark) =>
+        mark.type === type &&
+        mark.start <= selection.start &&
+        mark.end >= selection.end
+    );
+
+    const updatedMarks = alreadyMarked
+      ? marks.flatMap((mark) => {
+          if (
+            mark.type !== type ||
+            mark.end <= selection.start ||
+            mark.start >= selection.end
+          ) return [mark];
+
+          const pieces = [];
+          if (mark.start < selection.start) {
+            pieces.push({ ...mark, end: selection.start });
+          }
+          if (mark.end > selection.end) {
+            pieces.push({ ...mark, start: selection.end });
+          }
+          return pieces;
+        })
+      : [...marks, {
+          type,
+          start: selection.start,
+          end: selection.end,
+        }];
+
+    updateBlockMarks(ydoc, selection.blockId, updatedMarks);
+    setBlocks(getDocumentBlocks(ydoc));
+    setMessage('');
+  }, [docId, formatSelection, documentLocks, currentUserId, setBlocks]);
+
   const handleEditorBlur = useCallback(() => {
     if (cursorTimerRef.current !== null) {
       window.clearTimeout(cursorTimerRef.current);
@@ -157,6 +334,38 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
+
+    if (docId === 'local-preview') {
+      setActiveDocId(docId);
+      setIsLocalDemo(true);
+      setDocumentRevision(null);
+      setTitle('SyncDoc Local Preview');
+      setError('');
+      setMessage('Local preview is ready. Changes are temporary.');
+      setSyncStatus('disconnected');
+
+      const previewDoc = getYDoc(docId);
+
+      if (getDocumentBlocks(previewDoc).length === 0) {
+        addHeading(previewDoc, 1);
+        addParagraph(previewDoc);
+        addCodeBlock(previewDoc, 'javascript');
+        addBulletList(previewDoc);
+
+        const initialBlocks = getDocumentBlocks(previewDoc);
+
+        updateBlockText(previewDoc, initialBlocks[0].id, 'Welcome to SyncDoc');
+        updateBlockText(previewDoc, initialBlocks[1].id, 'This is a local preview. You can edit blocks without a backend connection.');
+        updateBlockText(previewDoc, initialBlocks[2].id, 'const message = "Hello, SyncDoc!";');
+      }
+
+      setBlocks(getDocumentBlocks(previewDoc));
+      setLoading(false);
+
+      return () => {
+        active = false;
+      };
+    }
 
     authService.getCurrentUser()
       .then((user: {
@@ -213,6 +422,12 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
     }
 
     let active = true;
+
+    if (docId === 'local-preview') {
+      return () => {
+        active = false;
+      };
+    }
 
     setActiveDocId(docId);
     setLoading(true);
@@ -326,15 +541,9 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
 
           if (!active) return;
 
-          if (!document.ast) {
-            throw new Error('The updated document response does not contain an AST.');
-          }
+          const documentAST = getDocumentAST(document);
 
-          hydrateYDocFromAST(
-            ydoc,
-            document.ast as YjsASTNode,
-            true,
-          );
+          hydrateYDocFromAST(ydoc, documentAST, true);
 
           setTitle(document.title);
           setDocumentRevision(document.revision);
@@ -359,27 +568,36 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
 
           if (!active) return;
 
-          if (!document.ast) {
-            throw new Error('The server response does not contain a document AST.');
-          }
+          const documentAST = getDocumentAST(document);
 
           setTitle(document.title);
           setDocumentRevision(document.revision);
 
-          if (!snapshot.initialized && snapshot.shouldInitialize) {
+          const currentBlocks = getDocumentBlocks(ydoc);
+
+          if (
+            currentBlocks.length === 0 &&
+            Array.isArray(documentAST.children) &&
+            documentAST.children.length > 0
+          ) {
             hydrateYDocFromAST(
               ydoc,
-              document.ast as YjsASTNode,
+              documentAST,
+              true,
             );
+          }
 
-            setMessage('Document initialized. Live synchronization is active.');
+          const loadedBlocks = getDocumentBlocks(ydoc);
+          setBlocks(loadedBlocks);
+
+          if (loadedBlocks.length > 0) {
+            setMessage('Document synchronized successfully.');
           } else if (!snapshot.initialized && !snapshot.shouldInitialize) {
             setMessage('Waiting for the elected tab to initialize the document.');
           } else {
-            setMessage('Document synchronized successfully.');
+            setMessage('Document is empty and ready for editing.');
           }
 
-          setBlocks(getDocumentBlocks(ydoc));
           setLoading(false);
 
           console.log('[SyncDoc] Snapshot initialization decision:', {
@@ -456,15 +674,25 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
 
     const editor = document.getElementById(selection.id);
 
-    if (editor instanceof HTMLTextAreaElement) {
-      editor.focus();
-      const length = editor.value.length;
-      editor.setSelectionRange(
-        Math.min(selection.start, length),
-        Math.min(selection.end, length),
-        selection.direction,
-      );
+    if (!(editor instanceof HTMLTextAreaElement)) {
+      pendingEditorSelectionRef.current = null;
+      return;
     }
+
+    if (document.activeElement !== editor) {
+      pendingEditorSelectionRef.current = null;
+      return;
+    }
+
+    const length = editor.value.length;
+    const start = Math.min(selection.start, length);
+    const end = Math.min(selection.end, length);
+
+    editor.setSelectionRange(
+      Math.min(start, end),
+      Math.max(start, end),
+      selection.direction,
+    );
 
     pendingEditorSelectionRef.current = null;
   }, [blocks]);
@@ -835,7 +1063,7 @@ function handleAddParagraph() {
             border: '1px solid #f5c26b',
           }}
         >
-          Connection lost — blocks are read-only while reconnecting.
+          Connection lost - blocks are read-only while reconnecting.
         </div>
       )}
       {isBrowserOnline && syncStatus === 'synced' && (
@@ -961,6 +1189,7 @@ function handleAddParagraph() {
                 >
                 <div
                   key={block.id}
+                  id={`editor-block-${block.id}`}
                   draggable={!isLockedByOther}
                   onDragStart={() => !isLockedByOther && handleDragStart(block.id)}
                   onDragOver={isLockedByOther ? undefined : handleDragOver}
@@ -968,33 +1197,11 @@ function handleAddParagraph() {
                   onDragEnd={() => setDraggedBlockId(null)}
                   style={{
                     opacity: draggedBlockId === block.id ? 0.5 : 1,
+                    position: 'relative',
                     border: draggedBlockId === block.id ? '2px dashed #888' : undefined,
                   }}
                 >
                   <h3>Block {index + 1}</h3>
-                  {remoteCursors
-                    .filter((cursor) =>
-                      cursor.blockId === block.id &&
-                      cursor.userId !== currentUserId
-                    )
-                    .map((cursor) => (
-                      <div
-                        key={cursor.userId}
-                        style={{
-                          margin: '6px 0',
-                          padding: '6px 10px',
-                          borderLeft: `3px solid ${cursor.color || '#2563EB'}`,
-                          background: 'rgba(37, 99, 235, 0.08)',
-                          fontSize: '13px',
-                        }}
-                      >
-                        <strong>{cursor.displayName || 'Collaborator'}</strong>
-                        {' — '}
-                        {cursor.anchor === cursor.focus
-                          ? `caret at ${cursor.focus}`
-                          : `selected ${Math.abs(cursor.focus - cursor.anchor)} characters`}
-                      </div>
-                    ))}
             <button
               type="button"
               onClick={() => handleAcquireBlockLock(block.id)}
@@ -1009,6 +1216,50 @@ function handleAddParagraph() {
             {blockLock && (
               <BlockLockIndicator lockedBy={lockOwnerName} />
             )}
+            {(block.type === 'paragraph' || block.type === 'heading') && (
+              <div
+                role="toolbar"
+                aria-label="Text formatting"
+                style={{ display: 'flex', gap: '6px', margin: '10px 0' }}
+              >
+                {(['bold', 'italic', 'code'] as const).map((format) => {
+                  const active = Boolean(
+                    formatSelection?.blockId === block.id &&
+                    formatSelection.start < formatSelection.end &&
+                    (block.marks ?? []).some(
+                      (mark) =>
+                        mark.type === format &&
+                        mark.start <= formatSelection.start &&
+                        mark.end >= formatSelection.end
+                    )
+                  );
+
+                  return (
+                    <button
+                      key={format}
+                      type="button"
+                      disabled={
+                        isLockedByOther ||
+                        formatSelection?.blockId !== block.id ||
+                        !formatSelection ||
+                        formatSelection.start >= formatSelection.end
+                      }
+                      aria-pressed={active}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => applyFormattingMark(format)}
+                      style={{
+                        fontWeight: active ? 'bold' : 'normal',
+                        background: active ? '#dbeafe' : undefined,
+                      }}
+                    >
+                      {format === 'bold' ? 'Bold' :
+                       format === 'italic' ? 'Italic' : 'Inline Code'}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <fieldset style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
 
                   {(block.type === 'paragraph' ||
@@ -1082,6 +1333,24 @@ function handleAddParagraph() {
                         }
                         onKeyDown={(event) => {
                           if (!docId) return;
+                          if (
+                            !isLockedByOther &&
+                            (event.ctrlKey || event.metaKey) &&
+                            ['b', 'i', 'x'].includes(event.key.toLowerCase()) &&
+                            (event.key.toLowerCase() !== 'x' || event.shiftKey)
+                          ) {
+                            event.preventDefault();
+
+                            const key = event.key.toLowerCase();
+                            const format = key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'code';
+                            const editor = event.currentTarget;
+
+                            applyFormattingMark(format, {
+                              blockId: block.id,
+                              start: editor.selectionStart,
+                              end: editor.selectionEnd,
+                            });
+                          }
 
                           if (!isLockedByOther && event.key === 'Enter' && !event.shiftKey) {
                             event.preventDefault();
@@ -1129,6 +1398,11 @@ function handleAddParagraph() {
                           }
                         }}
                         rows={block.type === 'heading' ? 2 : 4}
+                      />
+                      <RemoteCursorOverlay
+                        blockId={block.id}
+                        textareaId={`block-${block.id}`}
+                        cursors={[...remoteCursors.filter((cursor) => cursor.blockId === block.id && cursor.userId !== currentUserId)]}
                       />
                     </>
                   )}
@@ -1189,6 +1463,12 @@ function handleAddParagraph() {
                       />
 
                       <p>Syntax highlighted preview:</p>
+                      <RemoteCursorOverlay
+                        blockId={block.id}
+                        textareaId={`code-${block.id}`}
+                        cursors={[...remoteCursors.filter((cursor) => cursor.blockId === block.id && cursor.userId !== currentUserId)]}
+                      />
+
 
                       <pre>
                         <code
@@ -1318,13 +1598,37 @@ function handleAddParagraph() {
             })
           )}
 
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving || isLocalDemo}
-          >
-            {saving ? 'Saving...' : 'Save Document'}
-          </button>
+                   <div style={{ marginTop: '20px', display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <label htmlFor="export-format">Export format:</label>
+
+            <select
+              id="export-format"
+              value={exportFormat}
+              onChange={(event) =>
+                setExportFormat(event.target.value as 'pdf' | 'html')
+              }
+              disabled={exporting || isLocalDemo}
+            >
+              <option value="pdf">PDF</option>
+              <option value="html">HTML</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={handleExport}
+              disabled={exporting || isLocalDemo || loading || !docId}
+            >
+              {exporting ? 'Exporting...' : 'Export Document'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving || isLocalDemo}
+            >
+              {saving ? 'Saving...' : 'Save Document'}
+            </button>
+          </div>
         </section>
       )}
     </main>
@@ -1332,7 +1636,3 @@ function handleAddParagraph() {
 }
 
 export default EditorPage;
-
-
-
-

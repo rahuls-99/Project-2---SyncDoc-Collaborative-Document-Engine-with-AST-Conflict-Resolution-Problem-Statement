@@ -15,6 +15,11 @@ export interface DocumentBlock {
   language?: string;
   content?: unknown;
   children?: unknown[];
+  marks?: Array<{
+    type: 'bold' | 'italic' | 'code';
+    start: number;
+    end: number;
+  }>;
 }
 
 export interface ASTNode {
@@ -59,6 +64,10 @@ function createBlockMap(block: DocumentBlock): YBlock {
     blockMap.set('content', block.content);
   }
 
+  if (block.marks !== undefined) {
+    blockMap.set('marks', block.marks);
+  }
+
   if (block.children !== undefined) {
     const children = new Y.Array<YBlock>();
 
@@ -85,6 +94,9 @@ function createBlockMap(block: DocumentBlock): YBlock {
           ? { language: node.language }
           : {}),
         ...(node.content !== undefined ? { content: node.content } : {}),
+        ...(Array.isArray(node.marks)
+          ? { marks: node.marks as DocumentBlock['marks'] }
+          : {}),
         ...(Array.isArray(node.children)
           ? { children: node.children }
           : {}),
@@ -127,6 +139,9 @@ function getChildArray(block: YBlock): YBlockArray {
           ? { language: node.language }
           : {}),
         ...(node.content !== undefined ? { content: node.content } : {}),
+        ...(Array.isArray(node.marks)
+          ? { marks: node.marks as DocumentBlock['marks'] }
+          : {}),
         ...(Array.isArray(node.children)
           ? { children: node.children }
           : {}),
@@ -204,6 +219,9 @@ function readBlock(block: YBlock): DocumentBlock {
       : {}),
     ...(block.get('content') !== undefined
       ? { content: block.get('content') }
+      : {}),
+    ...(Array.isArray(block.get('marks'))
+      ? { marks: block.get('marks') as DocumentBlock['marks'] }
       : {}),
     ...(children !== undefined ? { children } : {}),
   };
@@ -580,6 +598,20 @@ export function updateBlockText(
   block.set('text', text);
 }
 
+export function updateBlockMarks(
+  doc: Y.Doc,
+  blockId: string,
+  marks: NonNullable<DocumentBlock['marks']>
+): void {
+  const block = findBlock(doc, blockId);
+
+  if (!block) {
+    throw new Error(`Block not found: ${blockId}`);
+  }
+
+  block.set('marks', marks);
+}
+
 export function updateBlockType(
   doc: Y.Doc,
   blockId: string,
@@ -729,6 +761,9 @@ export function hydrateYDocFromAST(
         ? { language: node.language }
         : {}),
       ...(node.content !== undefined ? { content: node.content } : {}),
+      ...(Array.isArray(node.marks)
+        ? { marks: node.marks as DocumentBlock['marks'] }
+        : {}),
       ...(Array.isArray(node.children)
         ? { children: node.children }
         : {}),
@@ -764,6 +799,7 @@ function documentBlockToAST(block: DocumentBlock): ASTNode {
     ...(block.level !== undefined ? { level: block.level } : {}),
     ...(block.language !== undefined ? { language: block.language } : {}),
     ...(block.content !== undefined ? { content: block.content } : {}),
+    ...(block.marks !== undefined ? { marks: block.marks } : {}),
     ...(block.children !== undefined
       ? {
           children: (block.children as DocumentBlock[]).map(
