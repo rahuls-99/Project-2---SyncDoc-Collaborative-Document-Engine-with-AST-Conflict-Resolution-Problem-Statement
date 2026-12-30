@@ -391,7 +391,7 @@ const exportCacheRef = useRef<
   }, []);
 
   useEffect(() => {
-    if (!currentUserId) return;
+    if (!currentUserId || !isBrowserOnline) return;
 
     const heartbeatTimer = window.setInterval(() => {
       const sender = lockSenderRef.current;
@@ -414,7 +414,7 @@ const exportCacheRef = useRef<
     return () => {
       window.clearInterval(heartbeatTimer);
     };
-  }, [currentUserId]);
+  }, [currentUserId, isBrowserOnline]);
 const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: number; direction: 'forward' | 'backward' | 'none' } | null>(null);
 
   useEffect(() => {
@@ -724,6 +724,11 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
   }, [docId]);
 
   const handleAcquireBlockLock = useCallback((blockId: string) => {
+    if (!isBrowserOnline) {
+      setLockConflict('Cannot acquire a block lock while offline.');
+      return;
+    }
+
     const existingLock = documentLocksRef.current.get(blockId);
 
     if (
@@ -751,7 +756,7 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
       pendingLockRequestsRef.current.delete(blockId);
       setLockConflict('Unable to send lock request. Check the connection.');
     }
-  }, []);
+  }, [isBrowserOnline]);
 
   const handleReleaseBlockLock = useCallback((blockId: string) => {
     pendingLockRequestsRef.current.delete(blockId);
