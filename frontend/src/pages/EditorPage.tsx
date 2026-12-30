@@ -69,7 +69,34 @@ import {
   deleteListItem,
   type ListItem,
 } from '../sync/yDocManager';
+function getDocumentAST(
+  document: Awaited<ReturnType<typeof documentService.getDocument>>,
+): YjsASTNode {
+  const ast = document.ast;
 
+  if (ast && Array.isArray(ast.children) && ast.children.length > 0) {
+    return ast as YjsASTNode;
+  }
+
+  const rawContent =
+    typeof document.rawContent === 'string'
+      ? document.rawContent.trim()
+      : '';
+
+  if (rawContent) {
+    const parsed = documentService.parseDocumentContent(rawContent);
+
+    if (Array.isArray(parsed.children)) {
+      return parsed as YjsASTNode;
+    }
+  }
+
+  if (ast && Array.isArray(ast.children)) {
+    return ast as YjsASTNode;
+  }
+
+  throw new Error('Document has neither a valid AST nor usable rawContent.');
+}
 function EditorPage() {
   const { docId } = useParams<{ docId: string }>();
 const [isLocalDemo, setIsLocalDemo] = useState(false);
@@ -514,15 +541,9 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
 
           if (!active) return;
 
-          if (!document.ast) {
-            throw new Error('The updated document response does not contain an AST.');
-          }
+          const documentAST = getDocumentAST(document);
 
-          hydrateYDocFromAST(
-            ydoc,
-            document.ast as YjsASTNode,
-            true,
-          );
+          hydrateYDocFromAST(ydoc, documentAST, true);
 
           setTitle(document.title);
           setDocumentRevision(document.revision);
@@ -547,9 +568,7 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
 
           if (!active) return;
 
-          if (!document.ast) {
-            throw new Error('The server response does not contain a document AST.');
-          }
+          const documentAST = getDocumentAST(document);
 
           setTitle(document.title);
           setDocumentRevision(document.revision);
@@ -558,12 +577,12 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
 
           if (
             currentBlocks.length === 0 &&
-            Array.isArray(document.ast.children) &&
-            document.ast.children.length > 0
+            Array.isArray(documentAST.children) &&
+            documentAST.children.length > 0
           ) {
             hydrateYDocFromAST(
               ydoc,
-              document.ast as YjsASTNode,
+              documentAST,
               true,
             );
           }
@@ -1044,7 +1063,7 @@ function handleAddParagraph() {
             border: '1px solid #f5c26b',
           }}
         >
-          Connection lost â€” blocks are read-only while reconnecting.
+          Connection lost - blocks are read-only while reconnecting.
         </div>
       )}
       {isBrowserOnline && syncStatus === 'synced' && (
