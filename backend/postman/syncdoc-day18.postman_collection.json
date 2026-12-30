@@ -1,0 +1,134 @@
+{
+    "variable":  [
+                     {
+                         "key":  "baseUrl",
+                         "value":  "http://100.107.61.66:8080"
+                     },
+                     {
+                         "key":  "docId",
+                         "value":  "DOC-64932D62CC"
+                     },
+                     {
+                         "key":  "email",
+                         "value":  "test2@syncdoc.local"
+                     },
+                     {
+                         "key":  "password",
+                         "value":  ""
+                     }
+                 ],
+    "info":  {
+                 "name":  "SyncDoc Day 18 Smoke",
+                 "schema":  "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+             },
+    "item":  [
+                 {
+                     "request":  {
+                                     "method":  "GET",
+                                     "url":  "{{baseUrl}}/api/health"
+                                 },
+                     "name":  "Health Check",
+                     "event":  [
+                                   {
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "pm.test(\u0027200 UP\u0027, () =\u003e pm.response.to.have.status(200));"
+                                                               ]
+                                                  },
+                                       "listen":  "test"
+                                   }
+                               ]
+                 },
+                 {
+                     "request":  {
+                                     "url":  "{{baseUrl}}/api/auth/login",
+                                     "method":  "POST",
+                                     "body":  {
+                                                  "raw":  "{\"email\":\"{{email}}\",\"password\":\"{{password}}\"}",
+                                                  "mode":  "raw"
+                                              },
+                                     "header":  [
+                                                    {
+                                                        "key":  "Content-Type",
+                                                        "value":  "application/json"
+                                                    }
+                                                ]
+                                 },
+                     "name":  "Login test2",
+                     "event":  [
+                                   {
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "pm.test(\u0027200 login\u0027, () =\u003e pm.response.to.have.status(200));",
+                                                                   "const d = pm.response.json(); pm.collectionVariables.set(\u0027jwt\u0027, d.token || d.accessToken || \u0027\u0027);"
+                                                               ]
+                                                  },
+                                       "listen":  "test"
+                                   }
+                               ]
+                 },
+                 {
+                     "request":  {
+                                     "method":  "GET",
+                                     "url":  "{{baseUrl}}/api/docs/{{docId}}/versions"
+                                 },
+                     "name":  "Versions Unauth 401",
+                     "event":  [
+                                   {
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "pm.test(\u0027401\u0027, () =\u003e pm.response.to.have.status(401));"
+                                                               ]
+                                                  },
+                                       "listen":  "test"
+                                   }
+                               ]
+                 },
+                 {
+                     "request":  {
+                                     "method":  "GET",
+                                     "url":  "{{baseUrl}}/api/docs/{{docId}}/versions?page=0\u0026size=20",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Authorization",
+                                                        "value":  "Bearer {{jwt}}"
+                                                    }
+                                                ]
+                                 },
+                     "name":  "Versions List 200",
+                     "event":  [
+                                   {
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "pm.test(\u0027200\u0027, () =\u003e pm.response.to.have.status(200));"
+                                                               ]
+                                                  },
+                                       "listen":  "test"
+                                   }
+                               ]
+                 },
+                 {
+                     "request":  {
+                                     "method":  "POST",
+                                     "url":  "{{baseUrl}}/api/docs/{{docId}}/restore/v-does-not-exist",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Authorization",
+                                                        "value":  "Bearer {{jwt}}"
+                                                    }
+                                                ]
+                                 },
+                     "name":  "Restore Missing 404",
+                     "event":  [
+                                   {
+                                       "script":  {
+                                                      "exec":  [
+                                                                   "pm.test(\u0027404\u0027, () =\u003e pm.response.to.have.status(404));"
+                                                               ]
+                                                  },
+                                       "listen":  "test"
+                                   }
+                               ]
+                 }
+             ]
+}
