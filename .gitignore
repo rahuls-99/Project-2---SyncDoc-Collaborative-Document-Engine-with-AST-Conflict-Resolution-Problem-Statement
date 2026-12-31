@@ -9,3 +9,5 @@ target/*.original
 node_modules/
 
 newman-day17.xml
+
+backend/*.log
