@@ -116,6 +116,14 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
                     }
                     sessionRegistry.subscribe(docId, session.getId());
                     yjsStateStore.append(docId, blockId, updateBase64, clientId, userId);
+                    crdtPersistenceWorker.enqueue(
+                            docId,
+                            decoded,
+                            userId,
+                            userId,
+                            userId,
+                            "ws-client"
+                    );
                     broadcaster.broadcastYjsUpdate(docId, blockId, updateBase64, clientId, userId, session.getId());
                 }
                 case "CURSOR_UPDATE" -> {
