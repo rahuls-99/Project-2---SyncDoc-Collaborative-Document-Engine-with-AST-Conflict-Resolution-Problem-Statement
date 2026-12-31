@@ -1,59 +1,52 @@
 package com.syncdoc.backend.controller;
+
 import com.syncdoc.backend.service.DocumentExportService;
-import com.syncdoc.backend.service.DocumentExportService.ExportPayload;
-import java.security.Principal;
-import org.springframework.http.CacheControl;
+import jakarta.servlet.http.HttpServletResponse;
+import java.nio.charset.StandardCharsets;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
 @RestController
-@PreAuthorize("isAuthenticated()")
+@RequestMapping("/api/docs")
 public class DocumentExportController {
-    private final DocumentExportService documentExportService;
-    public DocumentExportController(DocumentExportService documentExportService) {
-        this.documentExportService = documentExportService;
+
+    private final DocumentExportService exportService;
+
+    public DocumentExportController(DocumentExportService exportService) {
+        this.exportService = exportService;
     }
-    @GetMapping("/api/docs/{id}/export")
-    public ResponseEntity<byte[]> exportDocument(
-            @PathVariable("id") String docId,
-            @RequestParam(name = "format", defaultValue = "pdf") String format,
-            @RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false) String ifNoneMatch,
-            Principal principal) {
-        String actor = principal != null ? principal.getName() : "";
-        ExportPayload payload = documentExportService.exportDocument(docId, format, actor, ifNoneMatch);
-        return toResponseEntity(payload);
-    }
-    public ResponseEntity<byte[]> exportPdfForLegacyRoute(
-            String docId,
-            String ifNoneMatch,
-            Principal principal) {
-        String actor = principal != null ? principal.getName() : "";
-        ExportPayload payload = documentExportService.exportDocument(docId, "pdf", actor, ifNoneMatch);
-        return toResponseEntity(payload);
-    }
-    private ResponseEntity<byte[]> toResponseEntity(ExportPayload payload) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setETag(payload.etag());
-        headers.set(HttpHeaders.CACHE_CONTROL, DocumentExportService.cacheControlHeader());
-        headers.set(HttpHeaders.VARY, DocumentExportService.varyHeader());
-        headers.set("X-Content-Type-Options", "nosniff");
-        if (payload.notModified()) {
-            return ResponseEntity.status(HttpStatus.NOT_MODIFIED).headers(headers).build();
+
+    @GetMapping("/{id}/export")
+    public ResponseEntity<String> exportHtml(
+            @PathVariable("id") String documentId,
+            @RequestParam(name = "format", defaultValue = "pdf") String format
+    ) {
+        String safeId = documentId.replaceAll("[^a-zA-Z0-9_-]", "");
+        if (!"html".equalsIgnoreCase(format)) {
+            return ResponseEntity.badRequest().build();
         }
-        headers.set(
-                HttpHeaders.CONTENT_DISPOSITION,
-                DocumentExportService.contentDispositionAttachment(payload.filename()));
-        headers.setContentType(MediaType.parseMediaType(payload.format().mediaType()));
+        String html = exportService.exportHtml(documentId);
         return ResponseEntity.ok()
-                .headers(headers)
-                .cacheControl(CacheControl.noStore().cachePrivate().mustRevalidate())
-                .body(payload.body());
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + safeId + ".html\"")
+                .contentType(new MediaType("text", "html", StandardCharsets.UTF_8))
+                .body(html);
+    }
+
+    @GetMapping(value = "/{id}/export", params = "format=pdf")
+    public void exportPdf(
+            @PathVariable("id") String documentId,
+            HttpServletResponse response
+    ) throws Exception {
+        String safeId = documentId.replaceAll("[^a-zA-Z0-9_-]", "");
+        response.setStatus(HttpServletResponse.SC_OK);
+        response.setContentType(MediaType.APPLICATION_PDF_VALUE);
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + safeId + ".pdf\"");
+        exportService.streamPdf(documentId, response.getOutputStream());
     }
 }
