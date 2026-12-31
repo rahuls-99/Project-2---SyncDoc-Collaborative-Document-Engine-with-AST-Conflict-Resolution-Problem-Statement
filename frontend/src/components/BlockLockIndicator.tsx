@@ -21,7 +21,8 @@ export default function BlockLockIndicator({
         fontWeight: 600,
       }}
     >
-      🔒 {lockedBy} is editing
+      <span aria-hidden="true">&#128274;</span>
+      <span>{lockedBy} is editing</span>
     </span>
   );
 }

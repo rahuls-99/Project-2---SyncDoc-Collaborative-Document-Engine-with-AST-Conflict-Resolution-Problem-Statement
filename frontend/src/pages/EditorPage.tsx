@@ -509,7 +509,7 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
           if (event.type === 'RELEASED' || event.type === 'EXPIRED') {
             next.delete(event.blockId);
           } else if (event.type === 'LOCKED' || event.type === 'RENEWED') {
-            if (event.ownerId === currentUserIdRef.current) setLockConflict('');
+            if (event.ownerId === currentUserIdRef.current) { setLockConflict(''); setMessage(''); }
             next.set(event.blockId, {
               blockId: event.blockId,
               ownerId: event.ownerId,
@@ -1344,6 +1344,7 @@ function handleAddParagraph() {
                   isDragged={draggedBlockId === block.id}
                   isLocked={isLockedByOther}
                   lockOwnerId={blockLock?.ownerId ?? null}
+                  currentUserId={currentUserId}
                   docId={docId}
                 >
                 <div
@@ -1362,7 +1363,15 @@ function handleAddParagraph() {
                   style={{
                     opacity: draggedBlockId === block.id ? 0.5 : 1,
                     position: 'relative',
-                    border: draggedBlockId === block.id ? '2px dashed #888' : undefined,
+                    border: draggedBlockId === block.id
+                      ? '2px dashed #888'
+                      : isLockedByOther
+                        ? '2px solid #e09a35'
+                        : isLockedByMe
+                          ? '2px solid #299d68'
+                          : '1px solid transparent',
+                    borderRadius: '8px',
+                    padding: '8px',
                   }}
                 >
                   <h3>Block {index + 1}</h3>
@@ -1380,7 +1389,7 @@ function handleAddParagraph() {
                   ? 'Locked by another user'
                   : 'Lock to edit'}
             </button>
-            {blockLock && (
+            {isLockedByOther && (
               <BlockLockIndicator lockedBy={lockOwnerName} />
             )}
             {(block.type === 'paragraph' || block.type === 'heading') && (
