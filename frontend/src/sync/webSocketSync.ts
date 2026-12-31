@@ -175,25 +175,31 @@ export function connectDocumentSync(
 
   setStatus('connecting');
 
-  const unsubscribe = subscribeToYDocUpdates(
-    doc,
-    (update, origin) => {
-      if (
-        origin === REMOTE_UPDATE_ORIGIN ||
-        socket?.readyState !== WebSocket.OPEN
-      ) {
+  const pendingLocalUpdates: Uint8Array[] = [];
+  let snapshotReadySocket: WebSocket | null = null;
+
+  function sendPendingUpdates(targetSocket: WebSocket): void {
+    if (
+      manuallyClosed ||
+      socket !== targetSocket ||
+      targetSocket.readyState !== WebSocket.OPEN ||
+      snapshotReadySocket !== targetSocket
+    ) {
+      return;
+    }
+
+    while (pendingLocalUpdates.length > 0) {
+      const update = pendingLocalUpdates[0];
+
+      if (update.length > MAX_UPDATE_BYTES) {
+        callbacks.onError?.(
+          'A queued Yjs update exceeds the backend 256 KB limit and needs recovery.',
+        );
         return;
       }
 
       try {
-        if (update.length > MAX_UPDATE_BYTES) {
-          callbacks.onError?.(
-            'Yjs update exceeds the backend 256 KB limit.',
-          );
-          return;
-        }
-
-        socket.send(
+        targetSocket.send(
           JSON.stringify({
             action: 'YJS_UPDATE',
             documentId: docId,
@@ -202,10 +208,27 @@ export function connectDocumentSync(
           }),
         );
 
-        console.log('[SyncDoc WS] YJS_UPDATE sent');
+        pendingLocalUpdates.shift();
+        console.log('[SyncDoc WS] Queued YJS_UPDATE sent');
       } catch (error) {
-        console.error('[SyncDoc WS] Unable to send update:', error);
-        callbacks.onError?.('Unable to send the document update.');
+        console.error('[SyncDoc WS] Unable to send queued update:', error);
+        callbacks.onError?.('Unable to send a queued document update.');
+        return;
+      }
+    }
+  }
+
+  const unsubscribe = subscribeToYDocUpdates(
+    doc,
+    (update, origin) => {
+      if (origin === REMOTE_UPDATE_ORIGIN) {
+        return;
+      }
+
+      pendingLocalUpdates.push(new Uint8Array(update));
+
+      if (socket?.readyState === WebSocket.OPEN) {
+        sendPendingUpdates(socket);
       }
     },
   );
@@ -346,7 +369,10 @@ export function connectDocumentSync(
           await callbacks.onSnapshot?.(snapshot);
 
 
-      if (manuallyClosed || socket !== currentSocket) return;
+          if (manuallyClosed || socket !== currentSocket) return;
+
+          snapshotReadySocket = currentSocket;
+          sendPendingUpdates(currentSocket);
 
           retryCount = 0;
           setStatus('synced');
@@ -546,6 +572,7 @@ export function connectDocumentSync(
 
       if (manuallyClosed || socket !== currentSocket) return;
 
+      snapshotReadySocket = null;
       callbacks.onLockConnection?.(null);
       callbacks.onCursorConnection?.(null);
       remoteCursors.clear();

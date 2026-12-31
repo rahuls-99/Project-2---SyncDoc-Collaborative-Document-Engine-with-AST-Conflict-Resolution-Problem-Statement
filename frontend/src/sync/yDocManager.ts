@@ -931,3 +931,14 @@ export function encodeYDocState(doc: Y.Doc): Uint8Array {
   return Y.encodeStateAsUpdate(doc);
 }
 
+
+export function encodeYDocStateVector(doc: Y.Doc): Uint8Array {
+  return Y.encodeStateVector(doc);
+}
+
+export function encodeYDocChangesSince(
+  doc: Y.Doc,
+  stateVector: Uint8Array,
+): Uint8Array {
+  return Y.encodeStateAsUpdate(doc, stateVector);
+}
