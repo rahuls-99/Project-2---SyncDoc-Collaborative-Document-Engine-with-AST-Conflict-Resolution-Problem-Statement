@@ -11,3 +11,5 @@ node_modules/
 newman-day17.xml
 
 backend/*.log
+
+start-backend.ps1
