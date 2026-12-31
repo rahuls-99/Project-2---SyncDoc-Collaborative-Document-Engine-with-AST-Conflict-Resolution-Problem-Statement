@@ -97,7 +97,10 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
                 case "YJS_UPDATE" -> {
                     String docId = root.path("documentId").asText("");
                     String updateBase64 = root.path("updateBase64").asText("");
-                    String blockId = root.path("blockId").asText("");
+                    String blockId = root.path("blockId").asText("").trim();
+                    if (blockId.isBlank()) {
+                        blockId = "root";
+                    }
                     String clientId = root.path("clientId").asText("");
                     if (docId.isBlank() || updateBase64.isBlank()) {
                         broadcaster.sendConflict(session.getId(), "INVALID_YJS_PAYLOAD", "documentId and updateBase64 are required", null);
