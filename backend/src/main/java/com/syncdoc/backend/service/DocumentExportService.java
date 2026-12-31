@@ -1,4 +1,5 @@
 package com.syncdoc.backend.service;
+
 import com.syncdoc.backend.compiler.AstCompileResult;
 import com.syncdoc.backend.compiler.AstToHtmlCompilerService;
 import com.syncdoc.backend.compiler.HtmlSanitizerService;
@@ -14,28 +15,36 @@ import java.util.Objects;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+
 @Service
 public class DocumentExportService {
+
     public enum ExportFormat {
         PDF("pdf", "application/pdf", "pdf"),
         HTML("html", "text/html; charset=UTF-8", "html");
+
         private final String queryValue;
         private final String mediaType;
         private final String extension;
+
         ExportFormat(String queryValue, String mediaType, String extension) {
             this.queryValue = queryValue;
             this.mediaType = mediaType;
             this.extension = extension;
         }
+
         public String queryValue() {
             return queryValue;
         }
+
         public String mediaType() {
             return mediaType;
         }
+
         public String extension() {
             return extension;
         }
+
         public static ExportFormat fromQueryParam(String rawFormat) {
             if (rawFormat == null || rawFormat.isBlank()) {
                 throw new IllegalArgumentException("Unsupported export format: must be 'pdf' or 'html'");
@@ -48,6 +57,7 @@ public class DocumentExportService {
             };
         }
     }
+
     public record ExportPayload(
             ExportFormat format,
             byte[] body,
@@ -55,11 +65,13 @@ public class DocumentExportService {
             String etag,
             boolean notModified
     ) {}
+
     private final DocumentService documentService;
     private final AstToHtmlCompilerService astToHtmlCompilerService;
     private final HtmlSanitizerService htmlSanitizerService;
     private final PdfExportService pdfExportService;
     private final PdfExportProperties pdfExportProperties;
+
     public DocumentExportService(
             DocumentService documentService,
             AstToHtmlCompilerService astToHtmlCompilerService,
@@ -72,6 +84,7 @@ public class DocumentExportService {
         this.pdfExportService = pdfExportService;
         this.pdfExportProperties = pdfExportProperties;
     }
+
     public ExportPayload exportDocument(
             String docId,
             String rawFormat,
@@ -102,14 +115,23 @@ public class DocumentExportService {
         };
         return new ExportPayload(format, body, filename, etag, false);
     }
+
     private String compileAndSanitize(Object document, String docId, long revision, String title) {
         String astJson = extractAstJson(document);
         AstCompileResult compiled = astToHtmlCompilerService.compile(docId, revision, astJson);
         String rawHtml = extractCompiledHtml(compiled);
         return htmlSanitizerService.sanitize(rawHtml);
     }
+
     private String extractAstJson(Object document) {
-        for (String methodName : new String[]{"getAstJson", "getContentJson", "getDocumentJson", "getBody"}) {
+        for (String methodName : new String[]{
+                "getAstJson",
+                "getContent",
+                "getRawContent",
+                "getContentJson",
+                "getDocumentJson",
+                "getBody"
+        }) {
             try {
                 Object val = document.getClass().getMethod(methodName).invoke(document);
                 if (val != null) {
@@ -120,6 +142,7 @@ public class DocumentExportService {
         }
         return "{}";
     }
+
     private String extractCompiledHtml(AstCompileResult compiled) {
         if (compiled == null) {
             return "";
@@ -135,6 +158,7 @@ public class DocumentExportService {
         }
         return compiled.toString();
     }
+
     private String buildScopedETag(ExportFormat format, String docId, long revision, String sanitizedHtml) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -151,6 +175,7 @@ public class DocumentExportService {
             throw new IllegalStateException("SHA-256 unavailable", ex);
         }
     }
+
     public static boolean matchesIfNoneMatch(String ifNoneMatchHeader, String currentQuotedEtag) {
         if (ifNoneMatchHeader == null || ifNoneMatchHeader.isBlank()) {
             return false;
@@ -161,6 +186,7 @@ public class DocumentExportService {
                 .filter(token -> !token.isEmpty())
                 .anyMatch(token -> "*".equals(token) || Objects.equals(stripWeakAndQuotes(token), currentUnquoted));
     }
+
     private static String stripWeakAndQuotes(String value) {
         String trimmed = value.trim();
         if (trimmed.startsWith("W/") || trimmed.startsWith("w/")) {
@@ -171,6 +197,7 @@ public class DocumentExportService {
         }
         return trimmed;
     }
+
     public static String sanitizeFilenameSlug(String rawTitle, String fallbackId) {
         String candidate = (rawTitle == null || rawTitle.isBlank()) ? fallbackId : rawTitle;
         String cleaned = candidate
@@ -185,6 +212,7 @@ public class DocumentExportService {
         }
         return cleaned.length() > 80 ? cleaned.substring(0, 80) : cleaned;
     }
+
     private long extractRevision(Object document) {
         for (String methodName : new String[]{"getVersion", "getRevision"}) {
             try {
@@ -197,6 +225,7 @@ public class DocumentExportService {
         }
         return 0L;
     }
+
     private String extractTitle(Object document, String fallbackId) {
         try {
             Object val = document.getClass().getMethod("getTitle").invoke(document);
@@ -207,13 +236,16 @@ public class DocumentExportService {
         }
         return fallbackId;
     }
+
     public static String contentDispositionAttachment(String filename) {
         String safe = filename.replace("\"", "").replaceAll("[\\r\\n]", "");
         return "attachment; filename=\"" + safe + "\"";
     }
+
     public static String cacheControlHeader() {
         return "private, must-revalidate";
     }
+
     public static String varyHeader() {
         return HttpHeaders.AUTHORIZATION + ", Accept-Encoding";
     }
