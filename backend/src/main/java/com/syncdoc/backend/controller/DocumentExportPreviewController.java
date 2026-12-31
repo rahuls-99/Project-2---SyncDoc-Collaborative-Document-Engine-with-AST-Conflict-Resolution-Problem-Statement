@@ -1,5 +1,5 @@
 package com.syncdoc.backend.controller;
-import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -13,10 +13,8 @@ public class DocumentExportPreviewController {
         this.documentExportController = documentExportController;
     }
     @GetMapping("/{id}/pdf")
-    public ResponseEntity<?> exportPdfLegacy(
-            @PathVariable("id") String docId,
-            HttpServletResponse response
-    ) throws Exception {
-        return documentExportController.exportDocument(docId, "pdf", response);
+    public ResponseEntity<String> exportPdfLegacy(@PathVariable("id") String docId) {
+        return ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
+                .body("Legacy PDF export endpoint is disabled. Use /api/docs/" + docId + "/export?format=html");
     }
 }
