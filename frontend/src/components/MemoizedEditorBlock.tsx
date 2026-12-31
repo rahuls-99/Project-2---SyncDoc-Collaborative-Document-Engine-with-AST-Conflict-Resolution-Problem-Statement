@@ -1,4 +1,4 @@
-﻿import { memo, type ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import type { DocumentBlock } from '../sync/yDocManager';
 
 interface MemoizedEditorBlockProps {
@@ -6,6 +6,7 @@ interface MemoizedEditorBlockProps {
   index: number;
   isDragged: boolean;
   isLocked: boolean;
+  lockOwnerId?: string | null;
   docId?: string;
   children: ReactNode;
 }
@@ -23,5 +24,7 @@ export default memo(
     previous.index === next.index &&
     previous.isDragged === next.isDragged &&
     previous.isLocked === next.isLocked &&
+    previous.lockOwnerId === next.lockOwnerId &&
+    previous.children === next.children &&
     JSON.stringify(previous.block) === JSON.stringify(next.block),
 );

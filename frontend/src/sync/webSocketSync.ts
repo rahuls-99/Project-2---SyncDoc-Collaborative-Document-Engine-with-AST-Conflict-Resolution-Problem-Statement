@@ -410,15 +410,21 @@ export function connectDocumentSync(
         }
 
         if (message.type === 'LOCK_EVENT') {
-          const lockEvent = message.event as LockBroadcastEvent | undefined;
-
-          if (lockEvent && lockEvent.documentId === docId) {
+          const rawEvent = message.event && typeof message.event === 'object' ? message.event : {};
+          const nestedLock = (rawEvent as Record<string, unknown>).lock && typeof (rawEvent as Record<string, unknown>).lock === 'object' ? (rawEvent as Record<string, unknown>).lock as Record<string, unknown> : {};
+          const keyObj = (rawEvent as Record<string, unknown>).key && typeof (rawEvent as Record<string, unknown>).key === 'object' ? (rawEvent as Record<string, unknown>).key as Record<string, unknown> : {};
+          const resolvedDocId = (rawEvent as Record<string, unknown>).documentId ?? message.documentId ?? docId;
+          const resolvedBlockId = (rawEvent as Record<string, unknown>).blockId ?? nestedLock.blockId ?? keyObj.blockId ?? (message as Record<string, unknown>).blockId;
+          const resolvedType = (rawEvent as Record<string, unknown>).type ?? (rawEvent as Record<string, unknown>).eventType ?? (message as Record<string, unknown>).eventType ?? (message as Record<string, unknown>).action;
+          const lockEvent = { ...message, ...rawEvent, documentId: resolvedDocId, blockId: resolvedBlockId, type: resolvedType } as LockBroadcastEvent;
+          if (resolvedDocId === docId && typeof resolvedBlockId === 'string' && typeof resolvedType === 'string') {
+            console.log('[SyncDoc WS] Normalized lock event:', lockEvent);
             callbacks.onLockEvent?.(lockEvent);
+          } else {
+            console.warn('[SyncDoc WS] Invalid lock event:', message);
           }
-
           return;
         }
-
         if (message.type === 'LOCK_CONFLICT') {
           const conflict = message as LockConflictMessage;
 

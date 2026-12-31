@@ -38,6 +38,42 @@ type YBlockArray = Y.Array<YBlock>;
 
 let activeDoc: Y.Doc | null = null;
 let activeDocId: string | null = null;
+let activeUndoManager: Y.UndoManager | null = null;
+
+export function getUndoManager(doc: Y.Doc): Y.UndoManager {
+  if (activeDoc !== doc) {
+    throw new Error('UndoManager requested for an inactive document.');
+  }
+
+  if (!activeUndoManager) {
+    activeUndoManager = new Y.UndoManager(getBlocksArray(doc), {
+      trackedOrigins: new Set([LOCAL_EDITOR_ORIGIN]),
+    });
+  }
+
+  return activeUndoManager;
+}
+
+export function undoDocument(doc: Y.Doc): void {
+  getUndoManager(doc).undo();
+}
+
+export function redoDocument(doc: Y.Doc): void {
+  getUndoManager(doc).redo();
+}
+
+export function canUndoDocument(doc: Y.Doc): boolean {
+  return getUndoManager(doc).undoStack.length > 0;
+}
+
+export function canRedoDocument(doc: Y.Doc): boolean {
+  return getUndoManager(doc).redoStack.length > 0;
+}
+
+export function destroyUndoManager(): void {
+  activeUndoManager?.destroy();
+  activeUndoManager = null;
+}
 
 function createBlockId(): string {
   return typeof crypto !== 'undefined' && crypto.randomUUID
@@ -250,6 +286,7 @@ export function getYDoc(docId: string): Y.Doc {
   }
 
   if (activeDoc) {
+    destroyUndoManager();
     activeDoc.destroy();
   }
 
@@ -258,6 +295,7 @@ export function getYDoc(docId: string): Y.Doc {
 
   activeDoc.getArray<YBlock>('blocks');
   activeDoc.getMap<unknown>('metadata').set('docId', docId);
+  getUndoManager(activeDoc);
 
   return activeDoc;
 }
@@ -267,7 +305,9 @@ export function getBlocksArray(doc: Y.Doc): YBlockArray {
 }
 
 export function addBlock(doc: Y.Doc, block: DocumentBlock): void {
-  getBlocksArray(doc).push([createBlockMap(block)]);
+  doc.transact(() => {
+    getBlocksArray(doc).push([createBlockMap(block)]);
+  }, LOCAL_EDITOR_ORIGIN);
 }
 
 export function addBlockAt(
@@ -278,7 +318,9 @@ export function addBlockAt(
   const blocks = getBlocksArray(doc);
   const safeIndex = Math.max(0, Math.min(index, blocks.length));
 
-  blocks.insert(safeIndex, [createBlockMap(block)]);
+  doc.transact(() => {
+    blocks.insert(safeIndex, [createBlockMap(block)]);
+  }, LOCAL_EDITOR_ORIGIN);
 }
 
 export function addParagraph(doc: Y.Doc): void {
@@ -322,7 +364,9 @@ export function updateBlockLanguage(
     throw new Error('Code block not found.');
   }
 
-  block.set('language', language);
+  doc.transact(() => {
+    block.set('language', language);
+  }, LOCAL_EDITOR_ORIGIN);
 }
 
 export function addBulletList(doc: Y.Doc): void {
@@ -349,13 +393,15 @@ export function addListItem(doc: Y.Doc, blockId: string): void {
 
   const items = getChildArray(block);
 
-  items.push([
-    createBlockMap({
-      id: createBlockId(),
-      type: 'list_item',
-      text: '',
-    }),
-  ]);
+  doc.transact(() => {
+    items.push([
+      createBlockMap({
+        id: createBlockId(),
+        type: 'list_item',
+        text: '',
+      }),
+    ]);
+  }, LOCAL_EDITOR_ORIGIN);
 }
 
 export function updateListItem(
@@ -379,7 +425,9 @@ export function updateListItem(
     throw new Error('List item not found.');
   }
 
-  item.set('text', text);
+  doc.transact(() => {
+    item.set('text', text);
+  }, LOCAL_EDITOR_ORIGIN);
 }
 
 export function updateBlockLevel(
@@ -401,7 +449,9 @@ export function updateBlockLevel(
     throw new Error('Only heading blocks can have a heading level.');
   }
 
-  block.set('level', level);
+  doc.transact(() => {
+    block.set('level', level);
+  }, LOCAL_EDITOR_ORIGIN);
 }
 export function deleteListItem(
   doc: Y.Doc,
@@ -428,7 +478,9 @@ export function deleteListItem(
     return;
   }
 
-  items.delete(index, 1);
+  doc.transact(() => {
+    items.delete(index, 1);
+  }, LOCAL_EDITOR_ORIGIN);
 }
 export function addBlockAfter(
   doc: Y.Doc,
@@ -484,7 +536,9 @@ export function addBlockAfter(
       : {}),
   };
 
-  location.array.insert(location.index + 1, [createBlockMap(newBlock)]);
+  doc.transact(() => {
+    location.array.insert(location.index + 1, [createBlockMap(newBlock)]);
+  }, LOCAL_EDITOR_ORIGIN);
 }
 function findBlockLocation(
   blocks: YBlockArray,
@@ -595,7 +649,9 @@ export function updateBlockText(
     throw new Error(`Block not found: ${blockId}`);
   }
 
-  block.set('text', text);
+  doc.transact(() => {
+    block.set('text', text);
+  }, LOCAL_EDITOR_ORIGIN);
 }
 
 export function updateBlockMarks(
@@ -609,7 +665,9 @@ export function updateBlockMarks(
     throw new Error(`Block not found: ${blockId}`);
   }
 
-  block.set('marks', marks);
+  doc.transact(() => {
+    block.set('marks', marks);
+  }, LOCAL_EDITOR_ORIGIN);
 }
 
 export function updateBlockType(
@@ -624,25 +682,26 @@ export function updateBlockType(
     throw new Error(`Block not found: ${blockId}`);
   }
 
-  block.set('type', type);
+  doc.transact(() => {
+    block.set('type', type);
 
-  if (type === 'heading') {
-    block.set('level', level ?? 1);
-  } else {
-    block.delete('level');
-  }
+    if (type === 'heading') {
+      block.set('level', level ?? 1);
+    } else {
+      block.delete('level');
+    }
 
-  if (type !== 'code_block') {
-    block.delete('language');
-  }
+    if (type !== 'code_block') {
+      block.delete('language');
+    }
 
-  if (type === 'bullet_list' || type === 'code_block') {
-    getChildArray(block);
-  } else {
-    block.delete('children');
-  }
+    if (type === 'bullet_list' || type === 'code_block') {
+      getChildArray(block);
+    } else {
+      block.delete('children');
+    }
+  }, LOCAL_EDITOR_ORIGIN);
 }
-
 export function deleteBlock(doc: Y.Doc, blockId: string): void {
   function removeFrom(blocks: YBlockArray): boolean {
     const items = blocks.toArray();
@@ -667,7 +726,12 @@ export function deleteBlock(doc: Y.Doc, blockId: string): void {
     return false;
   }
 
-  if (!removeFrom(getBlocksArray(doc))) {
+  let removed = false;
+  doc.transact(() => {
+    removed = removeFrom(getBlocksArray(doc));
+  }, LOCAL_EDITOR_ORIGIN);
+
+  if (!removed) {
     throw new Error(`Block not found: ${blockId}`);
   }
 }
@@ -717,7 +781,7 @@ export function moveBlock(
   doc.transact(() => {
     array.delete(index, 1);
     array.insert(newIndex, [movedBlock]);
-  });
+  }, LOCAL_EDITOR_ORIGIN);
 }
 export function hydrateYDocFromAST(
   doc: Y.Doc,
@@ -820,6 +884,7 @@ export function getASTFromYDoc(doc: Y.Doc): ASTNode {
 }
 export function destroyYDoc(): void {
   if (activeDoc) {
+    destroyUndoManager();
     activeDoc.destroy();
     activeDoc = null;
     activeDocId = null;

@@ -45,6 +45,11 @@ import { useEditor } from '../context/EditorContext';
 
 import {
   getYDoc,
+  getUndoManager,
+  undoDocument,
+  redoDocument,
+  canUndoDocument,
+  canRedoDocument,
   hydrateYDocFromAST,
   type ASTNode as YjsASTNode,
   REMOTE_UPDATE_ORIGIN,
@@ -101,6 +106,8 @@ function EditorPage() {
   const { docId } = useParams<{ docId: string }>();
 const [isLocalDemo, setIsLocalDemo] = useState(false);
 const [documentRevision, setDocumentRevision] = useState<number | null>(null);
+const [canUndo, setCanUndo] = useState(false);
+const [canRedo, setCanRedo] = useState(false);
 
 const [exportFormat, setExportFormat] = useState<'pdf' | 'html'>('pdf');
 const [exporting, setExporting] = useState(false);
@@ -221,6 +228,9 @@ const exportCacheRef = useRef<
   const [documentLocks, setDocumentLocks] = useState<Map<string, LockSnapshotEntry>>(new Map());
   const [lockConflict, setLockConflict] = useState<string>('');
   const pendingLockRequestsRef = useRef<Set<string>>(new Set());
+  const pendingParagraphLockRef = useRef<string | null>(null);
+  const toolbarActionRef = useRef(false);
+  const [serverConfirmedParagraphId, setServerConfirmedParagraphId] = useState<string | null>(null);
 
   const [formatSelection, setFormatSelection] = useState<{
     blockId: string;
@@ -457,17 +467,38 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
       onLockSnapshot: (locks) => {
         if (!active) return;
 
-        const next = new Map<string, LockSnapshotEntry>();
-        locks.forEach((lock) => {
-          const blockId = lock.blockId || lock.key?.blockId;
-          if (blockId) next.set(blockId, lock);
+        setDocumentLocks((previous) => {
+          const next = new Map(previous);
+          const now = Date.now();
+
+          locks.forEach((lock) => {
+            const blockId = lock.blockId || lock.key?.blockId;
+            if (!blockId) return;
+
+            if (
+              lock.expiresAt &&
+              Date.parse(lock.expiresAt) <= now
+            ) {
+              next.delete(blockId);
+              return;
+            }
+
+            next.set(blockId, { ...lock, blockId });
+          });
+
+          for (const [blockId, lock] of next) {
+            if (
+              lock.expiresAt &&
+              Date.parse(lock.expiresAt) <= now
+            ) {
+              next.delete(blockId);
+            }
+          }
+
+          documentLocksRef.current = next;
+          return next;
         });
-
-        pendingLockRequestsRef.current.clear();
-        setDocumentLocks(next);
-        documentLocksRef.current = next;
       },
-
       onLockEvent: (event: LockBroadcastEvent) => {
         if (!active || !event.blockId) return;
         pendingLockRequestsRef.current.delete(event.blockId);
@@ -478,6 +509,7 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
           if (event.type === 'RELEASED' || event.type === 'EXPIRED') {
             next.delete(event.blockId);
           } else if (event.type === 'LOCKED' || event.type === 'RENEWED') {
+            if (event.ownerId === currentUserIdRef.current) setLockConflict('');
             next.set(event.blockId, {
               blockId: event.blockId,
               ownerId: event.ownerId,
@@ -501,11 +533,13 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
 
         const currentLock = conflict.currentLock;
         const blockId = currentLock?.blockId || currentLock?.key?.blockId;
+        if (blockId) pendingLockRequestsRef.current.delete(blockId);
 
         if (blockId && currentLock) {
+          const isExpired = Boolean(currentLock.expiresAt && Date.parse(currentLock.expiresAt) <= Date.now());
           setDocumentLocks((previous) => {
             const next = new Map(previous);
-            next.set(blockId, currentLock);
+            if (isExpired) { next.delete(blockId); } else { next.set(blockId, { ...currentLock, blockId }); }
             documentLocksRef.current = next;
             return next;
           });
@@ -549,6 +583,12 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
           const documentAST = getDocumentAST(document);
 
           hydrateYDocFromAST(ydoc, documentAST, true);
+
+          const pendingBlockId = pendingParagraphLockRef.current;
+          if (pendingBlockId) {
+            pendingParagraphLockRef.current = null;
+            setMessage('Paragraph confirmed.');
+          }
 
           setTitle(document.title);
           setDocumentRevision(document.revision);
@@ -658,6 +698,32 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
     setMessage,
   ]);
   useEffect(() => {
+    if (!docId) {
+      setCanUndo(false);
+      setCanRedo(false);
+      return;
+    }
+
+    const ydoc = getYDoc(docId);
+    const undoManager = getUndoManager(ydoc);
+
+    const updateUndoState = () => {
+      setCanUndo(canUndoDocument(ydoc));
+      setCanRedo(canRedoDocument(ydoc));
+    };
+
+    undoManager.on('stack-item-added', updateUndoState);
+    undoManager.on('stack-item-popped', updateUndoState);
+    undoManager.on('stack-cleared', updateUndoState);
+    updateUndoState();
+
+    return () => {
+      undoManager.off('stack-item-added', updateUndoState);
+      undoManager.off('stack-item-popped', updateUndoState);
+      undoManager.off('stack-cleared', updateUndoState);
+    };
+  }, [docId]);
+  useEffect(() => {
     if (!docId || isLocalDemo) return;
 
     const ydoc = getYDoc(docId);
@@ -758,6 +824,13 @@ const pendingEditorSelectionRef = useRef<{ id: string; start: number; end: numbe
     }
   }, [isBrowserOnline]);
 
+  useEffect(() => {
+    if (!serverConfirmedParagraphId) return;
+
+    handleAcquireBlockLock(serverConfirmedParagraphId);
+    setServerConfirmedParagraphId(null);
+  }, [serverConfirmedParagraphId, handleAcquireBlockLock]);
+
   const handleReleaseBlockLock = useCallback((blockId: string) => {
     pendingLockRequestsRef.current.delete(blockId);
     const lock = documentLocksRef.current.get(blockId);
@@ -788,13 +861,21 @@ function handleAddParagraph() {
 
   try {
     const ydoc = getYDoc(docId);
+    const previousIds = new Set(getDocumentBlocks(ydoc).map((block) => block.id));
+
     addParagraph(ydoc);
 
     const updatedBlocks = getDocumentBlocks(ydoc);
-    setBlocks(updatedBlocks);
+    const newBlock = updatedBlocks.find((block) => !previousIds.has(block.id));
 
+    setBlocks(updatedBlocks);
     setMessage(`Paragraph added. Total blocks: ${updatedBlocks.length}`);
     setError('');
+
+    if (newBlock) {
+      pendingParagraphLockRef.current = newBlock.id;
+      setMessage('Paragraph added. Waiting for server confirmation...');
+    }
   } catch (error) {
     console.error('Failed to add paragraph:', error);
     setError('Could not add paragraph.');
@@ -1189,12 +1270,36 @@ function handleAddParagraph() {
           <h2>Document Content</h2>
 
           <div>
+            <button
+              type="button"
+              onClick={() => {
+                if (!docId) return;
+                undoDocument(getYDoc(docId));
+                setBlocks(getDocumentBlocks(getYDoc(docId)));
+              }}
+              disabled={!canUndo}
+            >
+              Undo
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!docId) return;
+                redoDocument(getYDoc(docId));
+                setBlocks(getDocumentBlocks(getYDoc(docId)));
+              }}
+              disabled={!canRedo}
+            >
+              Redo
+            </button>
             <button type="button" onClick={handleAddHeading}>
               Add Heading
             </button>
 
            <button
   type="button"
+  onMouseDown={() => { toolbarActionRef.current = true; }}
   onClick={() => {
     console.log('Toolbar Add Paragraph clicked');
     handleAddParagraph();
@@ -1238,6 +1343,7 @@ function handleAddParagraph() {
                   index={index}
                   isDragged={draggedBlockId === block.id}
                   isLocked={isLockedByOther}
+                  lockOwnerId={blockLock?.ownerId ?? null}
                   docId={docId}
                 >
                 <div
@@ -1245,12 +1351,8 @@ function handleAddParagraph() {
                   id={`editor-block-${block.id}`}
                   onFocusCapture={() => handleAcquireBlockLock(block.id)}
                   onBlurCapture={(event) => {
-                    const nextTarget = event.relatedTarget;
-                    if (
-                      nextTarget instanceof Node &&
-                      event.currentTarget.contains(nextTarget)
-                    ) return;
-                    handleReleaseBlockLock(block.id);
+                    const blockElement = event.currentTarget;
+                    window.setTimeout(() => { const isToolbarClick = toolbarActionRef.current; toolbarActionRef.current = false; if (isToolbarClick) return; if (!blockElement.contains(document.activeElement)) { handleReleaseBlockLock(block.id); } }, 0);
                   }}
                   draggable={isLockedByMe}
                   onDragStart={() => isLockedByMe && handleDragStart(block.id)}
@@ -1264,10 +1366,13 @@ function handleAddParagraph() {
                   }}
                 >
                   <h3>Block {index + 1}</h3>
+                  <small style={{ display: 'block', padding: '6px', background: '#fff3cd', color: '#333' }}>
+                    Debug - My ID: {currentUserId ?? 'NULL'} | Lock Owner: {blockLock?.ownerId ?? 'NULL'} | Mine: {String(isLockedByMe)}
+                  </small>
             <button
               type="button"
               onClick={() => handleAcquireBlockLock(block.id)}
-              disabled={Boolean(blockLock?.ownerId)}
+              disabled={Boolean(blockLock?.ownerId && !isLockedByMe)}
             >
               {isLockedByMe
                 ? 'Lock acquired'
@@ -1395,6 +1500,27 @@ function handleAddParagraph() {
                         }
                         onKeyDown={(event) => {
                           if (!docId) return;
+
+                          const key = event.key.toLowerCase();
+                          const modifier = event.ctrlKey || event.metaKey;
+
+                          if (!isLockedByOther && modifier && key === 'z') {
+                            event.preventDefault();
+                            if (event.shiftKey) {
+                              redoDocument(getYDoc(docId));
+                            } else {
+                              undoDocument(getYDoc(docId));
+                            }
+                            setBlocks(getDocumentBlocks(getYDoc(docId)));
+                            return;
+                          }
+
+                          if (!isLockedByOther && modifier && key === 'y') {
+                            event.preventDefault();
+                            redoDocument(getYDoc(docId));
+                            setBlocks(getDocumentBlocks(getYDoc(docId)));
+                            return;
+                          }
                           if (
                             !isLockedByOther &&
                             (event.ctrlKey || event.metaKey) &&
