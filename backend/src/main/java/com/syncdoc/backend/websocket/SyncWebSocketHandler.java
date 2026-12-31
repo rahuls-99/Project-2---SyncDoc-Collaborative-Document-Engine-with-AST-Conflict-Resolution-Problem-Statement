@@ -63,14 +63,30 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
                     broadcaster.sendSnapshot(session.getId(), docId, lockService.getSnapshot(docId));
                     broadcaster.sendYjsSnapshot(session.getId(), docId, yjsStateStore);
                     broadcaster.sendCursorSnapshot(session.getId(), docId, cursorPresenceRegistry.snapshot(docId));
+                
                 }
-                case "LOCK_ACQUIRE", "LOCK_RENEW" -> lockService.acquireLock(
-                        root.path("documentId").asText(),
-                        root.path("blockId").asText(),
-                        userId,
-                        session.getId(),
-                        root.path("allowSameUserTabTakeover").asBoolean(false)
-                );
+                case "LOCK_ACQUIRE", "LOCK_RENEW" -> {
+                    String docId = root.path("documentId").asText("").trim();
+                    String blockId = root.path("blockId").asText("").trim();
+                    if (docId.isBlank() || blockId.isBlank()) {
+                        broadcaster.sendConflict(
+                                session.getId(),
+                                "INVALID_LOCK_PAYLOAD",
+                                "documentId and blockId are required",
+                                null
+                        );
+                        break;
+                    }
+                    sessionRegistry.subscribe(docId, session.getId());
+                    lockService.acquireLock(
+                            docId,
+                            blockId,
+                            userId,
+                            session.getId(),
+                            root.path("allowSameUserTabTakeover").asBoolean(false)
+                    );
+                    broadcaster.sendSnapshot(session.getId(), docId, lockService.getSnapshot(docId));
+                }
                 case "LOCK_HEARTBEAT" -> lockService.heartbeatRenew(
                         root.path("documentId").asText(),
                         root.path("blockId").asText(),
@@ -81,7 +97,10 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
                 case "YJS_UPDATE" -> {
                     String docId = root.path("documentId").asText("");
                     String updateBase64 = root.path("updateBase64").asText("");
-                    String blockId = root.path("blockId").asText("");
+                    String blockId = root.path("blockId").asText("").trim();
+                    if (blockId.isBlank()) {
+                        blockId = "root";
+                    }
                     String clientId = root.path("clientId").asText("");
                     if (docId.isBlank() || updateBase64.isBlank()) {
                         broadcaster.sendConflict(session.getId(), "INVALID_YJS_PAYLOAD", "documentId and updateBase64 are required", null);
@@ -100,6 +119,14 @@ public class SyncWebSocketHandler extends TextWebSocketHandler {
                     }
                     sessionRegistry.subscribe(docId, session.getId());
                     yjsStateStore.append(docId, blockId, updateBase64, clientId, userId);
+                    crdtPersistenceWorker.enqueue(
+                            docId,
+                            decoded,
+                            userId,
+                            userId,
+                            userId,
+                            "ws-client"
+                    );
                     broadcaster.broadcastYjsUpdate(docId, blockId, updateBase64, clientId, userId, session.getId());
                 }
                 case "CURSOR_UPDATE" -> {
