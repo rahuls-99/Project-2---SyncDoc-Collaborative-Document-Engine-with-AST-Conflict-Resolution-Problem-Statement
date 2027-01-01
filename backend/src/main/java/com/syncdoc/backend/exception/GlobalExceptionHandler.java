@@ -3,6 +3,7 @@ package com.syncdoc.backend.exception;
 import com.syncdoc.backend.dto.ApiErrorResponse;
 import com.syncdoc.backend.lock.LockConflictException;
 import com.syncdoc.backend.service.ValidationAuditService;
+import com.syncdoc.backend.validation.AstValidationException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import java.util.LinkedHashMap;
@@ -67,6 +68,14 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.BAD_REQUEST, "MALFORMED_JSON", "Malformed JSON or incompatible AST payload structure", request, null, null);
     }
 
+    @ExceptionHandler(AstValidationException.class)
+    public ResponseEntity<ApiErrorResponse> handleAstValidation(
+            AstValidationException ex,
+            HttpServletRequest request
+    ) {
+        auditSafe("AST_VALIDATION_FAILED", 400, request, ex.getMessage());
+        return build(HttpStatus.BAD_REQUEST, "AST_VALIDATION_FAILED", ex.getMessage(), request, null, null);
+    }
     @ExceptionHandler(MalformedAstException.class)
     public ResponseEntity<ApiErrorResponse> handleMalformedAst(
             MalformedAstException ex,
