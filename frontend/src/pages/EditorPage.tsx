@@ -40,7 +40,7 @@ hljs.registerLanguage('xml', html);
 hljs.registerLanguage('css', css);
 
 import authService from '../services/authService';
-import documentService from '../services/documentService';
+import documentService, { type VersionSummaryResponse } from '../services/documentService';
 import { useEditor } from '../context/EditorContext';
 
 import {
@@ -109,6 +109,64 @@ const [documentRevision, setDocumentRevision] = useState<number | null>(null);
 const [canUndo, setCanUndo] = useState(false);
 const [canRedo, setCanRedo] = useState(false);
 const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+const [historyVersions, setHistoryVersions] = useState<VersionSummaryResponse[]>([]);
+const [historyLoading, setHistoryLoading] = useState(false);
+const [historyError, setHistoryError] = useState('');
+const [restoringVersionId, setRestoringVersionId] = useState<string | null>(null);
+
+const loadHistoryVersions = useCallback(async () => {
+  if (!docId || isLocalDemo) return;
+
+  setHistoryLoading(true);
+  setHistoryError('');
+
+  try {
+    const result = await documentService.getDocumentVersions(docId);
+    setHistoryVersions(result.content ?? []);
+  } catch (error) {
+    setHistoryError(
+      error instanceof Error ? error.message : 'Unable to load version history.'
+    );
+  } finally {
+    setHistoryLoading(false);
+  }
+}, [docId, isLocalDemo]);
+const handleRestoreVersion = useCallback(async (version: VersionSummaryResponse) => {
+  if (!docId || isLocalDemo || restoringVersionId) return;
+
+  const confirmed = window.confirm(
+    `Restore version ${version.versionNumber}? The current document will be preserved as a newer version if supported by the backend.`
+  );
+
+  if (!confirmed) return;
+
+  setRestoringVersionId(version.versionId);
+  setError('');
+  setMessage('');
+
+  try {
+    await documentService.restoreDocumentVersion(docId, version.versionId);
+
+    const document = await documentService.getDocument(docId);
+    const ydoc = getYDoc(docId);
+
+    hydrateYDocFromAST(ydoc, getDocumentAST(document), true);
+    setTitle(document.title);
+    setDocumentRevision(document.revision);
+    setBlocks(getDocumentBlocks(ydoc));
+
+    await loadHistoryVersions();
+
+    setMessage(`Version ${version.versionNumber} restored successfully.`);
+    setError('');
+  } catch (error) {
+    setError(
+      error instanceof Error ? error.message : 'Unable to restore this version.'
+    );
+  } finally {
+    setRestoringVersionId(null);
+  }
+}, [docId, isLocalDemo, restoringVersionId, loadHistoryVersions]);
 
 const [exportFormat, setExportFormat] = useState<'pdf' | 'html'>('pdf');
 const [exporting, setExporting] = useState(false);
@@ -1896,15 +1954,43 @@ function handleAddParagraph() {
 
             <p>Document ID: {docId}</p>
 
-            <p>
-              Saved document versions will appear here when the version
-              history API is available.
-            </p>
+            <button
+              type="button"
+              onClick={loadHistoryVersions}
+              disabled={historyLoading}
+            >
+              {historyLoading ? 'Loading versions...' : 'Load Versions'}
+            </button>
 
-            <p role="status">
-              Version history connection is pending backend support from
-              Rahul.
-            </p>
+            {historyError && <p role="alert">{historyError}</p>}
+
+            {historyVersions.length === 0 && !historyLoading && !historyError && (
+              <p>No saved versions are available yet.</p>
+            )}
+
+            {historyVersions.map((version) => (
+              <div
+                key={version.versionId}
+                style={{
+                  border: '1px solid #d1d5db',
+                  borderRadius: '8px',
+                  padding: '12px',
+                  marginTop: '12px',
+                }}
+              >
+                <strong>Version {version.versionNumber}</strong>
+                <p>{version.label || 'Saved version'}</p>
+                <p>Created by: {version.createdBy}</p>
+                <p>{new Date(version.createdAt).toLocaleString()}</p>
+                <button
+                  type="button"
+                  onClick={() => handleRestoreVersion(version)}
+                  disabled={restoringVersionId !== null}
+                >
+                  {restoringVersionId === version.versionId ? 'Restoring...' : 'Restore this version'}
+                </button>
+              </div>
+            ))}
 
             <p>
               Your local Undo and Redo controls remain available in the

@@ -32,6 +32,34 @@ export interface DocumentResponse extends DocumentSummary {
   rawContent: string;
 }
 
+export interface VersionSummaryResponse {
+  versionId: string;
+  versionNumber: number;
+  createdBy: string;
+  createdAt: string;
+  label: string;
+}
+
+export interface VersionHistoryPage {
+  content: VersionSummaryResponse[];
+  empty: boolean;
+  first: boolean;
+  last: boolean;
+  number: number;
+  numberOfElements: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
+export interface RestoreVersionResponse {
+  docId: string;
+  restoredFromVersionId: string;
+  newVersionId: string;
+  newVersionNumber: number;
+  label: string;
+  restoredAt: string;
+}
 const documentService = {
   async createDocument(
     title: string,
@@ -58,6 +86,29 @@ const documentService = {
     return response.data;
   },
 
+  async getDocumentVersions(
+    docId: string,
+    page = 0,
+    size = 20
+  ): Promise<VersionHistoryPage> {
+    const response = await api.get(
+      `/api/docs/${encodeURIComponent(docId)}/versions`,
+      { params: { page, size } }
+    );
+
+    return response.data;
+  },
+
+  async restoreDocumentVersion(
+    docId: string,
+    versionId: string
+  ): Promise<RestoreVersionResponse> {
+    const response = await api.post(
+      `/api/docs/${encodeURIComponent(docId)}/restore/${encodeURIComponent(versionId)}`
+    );
+
+    return response.data;
+  },
   async loadDocumentIntoYDoc(
     docId: string,
     ydoc: Y.Doc

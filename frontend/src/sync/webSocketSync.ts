@@ -483,9 +483,9 @@ export function connectDocumentSync(
           return;
         }
 
-        if (message.type === 'DOC_UPDATED') {
+        if (message.type === 'DOC_UPDATED' || message.type === 'DOC_RESTORED') {
           await callbacks.onDocumentUpdated?.();
-          console.log('[SyncDoc WS] REST document update received');
+          console.log('[SyncDoc WS] ' + message.type + ' received');
           return;
         }
 
