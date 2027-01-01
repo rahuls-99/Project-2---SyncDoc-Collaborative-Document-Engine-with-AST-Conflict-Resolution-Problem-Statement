@@ -108,6 +108,7 @@ const [isLocalDemo, setIsLocalDemo] = useState(false);
 const [documentRevision, setDocumentRevision] = useState<number | null>(null);
 const [canUndo, setCanUndo] = useState(false);
 const [canRedo, setCanRedo] = useState(false);
+const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
 const [exportFormat, setExportFormat] = useState<'pdf' | 'html'>('pdf');
 const [exporting, setExporting] = useState(false);
@@ -1293,6 +1294,14 @@ function handleAddParagraph() {
             >
               Redo
             </button>
+            <button
+              type="button"
+              onClick={() => setIsHistoryOpen(true)}
+              aria-expanded={isHistoryOpen}
+              aria-controls="syncdoc-history-drawer"
+            >
+              History
+            </button>
             <button type="button" onClick={handleAddHeading}>
               Add Heading
             </button>
@@ -1827,6 +1836,82 @@ function handleAddParagraph() {
             </button>
           </div>
         </section>
+      )}
+      {isHistoryOpen && (
+        <div
+          tabIndex={-1}
+          autoFocus
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              setIsHistoryOpen(false);
+            }
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1000,
+            background: 'rgba(0, 0, 0, 0.45)',
+            display: 'flex',
+            justifyContent: 'flex-end',
+          }}
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setIsHistoryOpen(false);
+            }
+          }}
+        >
+          <aside
+            id="syncdoc-history-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="syncdoc-history-title"
+            style={{
+              width: 'min(420px, 92vw)',
+              height: '100%',
+              overflowY: 'auto',
+              padding: '24px',
+              boxSizing: 'border-box',
+              background: 'var(--panel-bg, #ffffff)',
+              color: 'var(--panel-text, #171717)',
+              boxShadow: '-8px 0 24px rgba(0,0,0,0.2)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+              }}
+            >
+              <h2 id="syncdoc-history-title">Version History</h2>
+              <button
+                type="button"
+                onClick={() => setIsHistoryOpen(false)}
+                aria-label="Close version history"
+              >
+                Close
+              </button>
+            </div>
+
+            <p>Document ID: {docId}</p>
+
+            <p>
+              Saved document versions will appear here when the version
+              history API is available.
+            </p>
+
+            <p role="status">
+              Version history connection is pending backend support from
+              Rahul.
+            </p>
+
+            <p>
+              Your local Undo and Redo controls remain available in the
+              editor toolbar.
+            </p>
+          </aside>
+        </div>
       )}
     </main>
   );
