@@ -16,6 +16,7 @@ import jakarta.annotation.PreDestroy;
 import java.awt.Color;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,6 +31,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
 
 @Service
 public class PdfExportService {
@@ -160,13 +162,19 @@ public class PdfExportService {
     }
 
     private org.w3c.dom.Document parseXhtml(String xhtml) throws Exception {
+        String cleaned = xhtml
+                .replaceFirst("^\\s*<\\?xml[^>]*\\?>\\s*", "")
+                .replaceFirst("(?is)<!DOCTYPE[^>]*>\\s*", "");
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        factory.setNamespaceAware(true);
+        factory.setNamespaceAware(false);
+        factory.setValidating(false);
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", false);
         factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
         factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
         DocumentBuilder builder = factory.newDocumentBuilder();
-        try (ByteArrayInputStream in = new ByteArrayInputStream(xhtml.getBytes(StandardCharsets.UTF_8))) {
+        builder.setEntityResolver((publicId, systemId) -> new InputSource(new StringReader("")));
+        try (ByteArrayInputStream in = new ByteArrayInputStream(cleaned.getBytes(StandardCharsets.UTF_8))) {
             return builder.parse(in);
         }
     }

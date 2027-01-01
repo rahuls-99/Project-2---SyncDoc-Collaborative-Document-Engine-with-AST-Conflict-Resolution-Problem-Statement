@@ -1,7 +1,9 @@
 package com.syncdoc.backend.exception;
+
 import com.syncdoc.backend.dto.ApiErrorResponse;
 import com.syncdoc.backend.lock.LockConflictException;
 import com.syncdoc.backend.service.ValidationAuditService;
+import com.syncdoc.backend.validation.AstValidationException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import java.util.LinkedHashMap;
@@ -21,13 +23,18 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
     private final ValidationAuditService auditService;
+
     public GlobalExceptionHandler(ValidationAuditService auditService) {
         this.auditService = auditService;
     }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiErrorResponse> handleValidation(
             MethodArgumentNotValidException ex,
@@ -40,6 +47,7 @@ public class GlobalExceptionHandler {
         auditSafe("VALIDATION_FAILED", 400, request, "Request field validation failed");
         return build(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Request validation failed", request, errors, null);
     }
+
     @ExceptionHandler(ConstraintViolationException.class)
     public ResponseEntity<ApiErrorResponse> handleConstraintViolation(
             ConstraintViolationException ex,
@@ -50,6 +58,7 @@ public class GlobalExceptionHandler {
         auditSafe("CONSTRAINT_VIOLATION", 400, request, "Constraint violation on input");
         return build(HttpStatus.BAD_REQUEST, "CONSTRAINT_VIOLATION", "Invalid parameter value", request, errors, null);
     }
+
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiErrorResponse> handleUnreadable(
             HttpMessageNotReadableException ex,
@@ -57,6 +66,15 @@ public class GlobalExceptionHandler {
     ) {
         auditSafe("MALFORMED_JSON", 400, request, "Malformed JSON or invalid AST payload");
         return build(HttpStatus.BAD_REQUEST, "MALFORMED_JSON", "Malformed JSON or incompatible AST payload structure", request, null, null);
+    }
+
+    @ExceptionHandler(AstValidationException.class)
+    public ResponseEntity<ApiErrorResponse> handleAstValidation(
+            AstValidationException ex,
+            HttpServletRequest request
+    ) {
+        auditSafe("AST_VALIDATION_FAILED", 400, request, ex.getMessage());
+        return build(HttpStatus.BAD_REQUEST, "AST_VALIDATION_FAILED", ex.getMessage(), request, null, null);
     }
     @ExceptionHandler(MalformedAstException.class)
     public ResponseEntity<ApiErrorResponse> handleMalformedAst(
@@ -67,6 +85,18 @@ public class GlobalExceptionHandler {
         auditSafe("MALFORMED_AST", 400, request, ex.getMessage());
         return build(HttpStatus.BAD_REQUEST, "MALFORMED_AST", ex.getMessage(), request, null, violations);
     }
+
+    @ExceptionHandler(PdfExportException.class)
+    public ResponseEntity<ApiErrorResponse> handlePdfExport(
+            PdfExportException ex,
+            HttpServletRequest request
+    ) {
+        HttpStatus status = ex.getStatus();
+        log.warn("PDF export failed [code={}, status={}] on {}: {}", ex.getCode(), status.value(), request.getRequestURI(), ex.getMessage());
+        auditSafe(ex.getCode(), status.value(), request, ex.getMessage());
+        return build(status, ex.getCode(), ex.getMessage(), request, null, null);
+    }
+
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<ApiErrorResponse> handleNoResource(
             NoResourceFoundException ex,
@@ -74,6 +104,7 @@ public class GlobalExceptionHandler {
     ) {
         return build(HttpStatus.NOT_FOUND, "NOT_FOUND", "Requested endpoint or resource was not found", request, null, null);
     }
+
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ApiErrorResponse> handleNotFound(
             ResourceNotFoundException ex,
@@ -81,6 +112,7 @@ public class GlobalExceptionHandler {
     ) {
         return build(HttpStatus.NOT_FOUND, "NOT_FOUND", ex.getMessage(), request, null, null);
     }
+
     @ExceptionHandler(LockConflictException.class)
     public ResponseEntity<ApiErrorResponse> handleLockConflict(
             LockConflictException ex,
@@ -89,6 +121,7 @@ public class GlobalExceptionHandler {
         auditSafe("LOCK_CONFLICT", 409, request, ex.getMessage());
         return build(HttpStatus.CONFLICT, "LOCK_CONFLICT", ex.getMessage(), request, null, null);
     }
+
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiErrorResponse> handleDataIntegrity(
             DataIntegrityViolationException ex,
@@ -98,6 +131,7 @@ public class GlobalExceptionHandler {
         auditSafe("DATA_INTEGRITY_VIOLATION", 409, request, "Database constraint conflict");
         return build(HttpStatus.CONFLICT, "DATA_INTEGRITY_VIOLATION", "Operation conflicts with existing database constraints", request, null, null);
     }
+
     @ExceptionHandler(AuthenticationException.class)
     public ResponseEntity<ApiErrorResponse> handleAuth(
             AuthenticationException ex,
@@ -105,6 +139,7 @@ public class GlobalExceptionHandler {
     ) {
         return build(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication required or token invalid", request, null, null);
     }
+
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<ApiErrorResponse> handleAccessDenied(
             AccessDeniedException ex,
@@ -112,6 +147,7 @@ public class GlobalExceptionHandler {
     ) {
         return build(HttpStatus.FORBIDDEN, "FORBIDDEN", "Access denied for requested resource", request, null, null);
     }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiErrorResponse> handleUnexpected(
             Exception ex,
@@ -122,6 +158,7 @@ public class GlobalExceptionHandler {
         auditSafe("INTERNAL_ERROR", 500, request, "correlationId=" + correlationId);
         return build(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Unexpected server error. Reference ID: " + correlationId, request, null, null);
     }
+
     private void auditSafe(String code, int status, HttpServletRequest request, String message) {
         try {
             auditService.recordFailure(
@@ -135,6 +172,7 @@ public class GlobalExceptionHandler {
         } catch (Exception ignored) {
         }
     }
+
     private ResponseEntity<ApiErrorResponse> build(
             HttpStatus status,
             String code,

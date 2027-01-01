@@ -1,22 +1,18 @@
 package com.syncdoc.backend.service;
-
 import com.syncdoc.backend.exception.PdfExportException;
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
-
 @Component
 public class HtmlToXhtmlNormalizer {
-
     private static final Pattern VOID_TAG_PATTERN =
             Pattern.compile("<(br|hr|img|meta|link|input)(\\b[^>]*)?(?<!/)>", Pattern.CASE_INSENSITIVE);
-
-    // Matches '&' not already part of a valid XML/numeric entity
     private static final Pattern BARE_AMPERSAND =
             Pattern.compile("&(?!(?:amp|lt|gt|quot|apos|#\\d+|#x[0-9a-fA-F]+);)");
-
+    private static final Pattern BODY_PATTERN =
+            Pattern.compile("(?is)<body[^>]*>(.*)</body>");
     private static final String PRINT_CSS = """
             @page {
               size: A4;
@@ -66,7 +62,6 @@ public class HtmlToXhtmlNormalizer {
               color: #334155;
             }
             """;
-
     public String toStyledXhtml(String documentTitle, String sanitizedHtml, int maxHtmlBytes) {
         if (sanitizedHtml == null || sanitizedHtml.isBlank()) {
             throw new PdfExportException(HttpStatus.UNPROCESSABLE_ENTITY, "EMPTY_HTML", "Compiled HTML is empty");
@@ -79,16 +74,19 @@ public class HtmlToXhtmlNormalizer {
                     "Sanitized HTML exceeds maximum allowed size for PDF export"
             );
         }
-
-        String normalized = BARE_AMPERSAND.matcher(sanitizedHtml).replaceAll("&amp;");
-        Matcher matcher = VOID_TAG_PATTERN.matcher(normalized);
-        String xhtmlBody = matcher.replaceAll("<$1$2 />");
+        String inner = sanitizedHtml
+                .replaceFirst("(?is)^\\s*<\\?xml[^>]*\\?>\\s*", "")
+                .replaceFirst("(?is)^\\s*<!DOCTYPE[^>]*>\\s*", "")
+                .replaceFirst("(?is)^\\s*<html[^>]*>\\s*", "")
+                .replaceFirst("(?is)\\s*</html>\\s*$", "")
+                .replaceFirst("(?is)^\\s*<head>.*?</head>\\s*", "");
+        Matcher bodyMatch = BODY_PATTERN.matcher(inner);
+        String bodySource = bodyMatch.find() ? bodyMatch.group(1) : inner;
+        String normalized = BARE_AMPERSAND.matcher(bodySource).replaceAll("&amp;");
+        String xhtmlBody = VOID_TAG_PATTERN.matcher(normalized).replaceAll("<$1$2 />");
         String safeTitle = escapeText(documentTitle == null || documentTitle.isBlank() ? "SyncDoc Export" : documentTitle);
-
         return """
                 <?xml version="1.0" encoding="UTF-8"?>
-                <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN"
-                  "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
                 <html xmlns="http://www.w3.org/1999/xhtml">
                   <head>
                     <meta charset="UTF-8" />
@@ -99,7 +97,6 @@ public class HtmlToXhtmlNormalizer {
                 </html>
                 """.formatted(safeTitle, PRINT_CSS, xhtmlBody);
     }
-
     private String escapeText(String input) {
         return input
                 .replace("&", "&amp;")
