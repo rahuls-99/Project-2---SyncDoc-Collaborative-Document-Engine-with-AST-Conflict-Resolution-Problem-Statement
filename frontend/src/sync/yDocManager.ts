@@ -859,7 +859,12 @@ function documentBlockToAST(block: DocumentBlock): ASTNode {
     type: block.type,
     ...(block.type === 'bullet_list' || block.type === 'code_block'
       ? {}
-      : { text: block.text }),
+      : {
+          text:
+            typeof block.text === 'string' && block.text.trim().length > 0
+              ? block.text
+              : '',
+        }),
     ...(block.level !== undefined ? { level: block.level } : {}),
     ...(block.language !== undefined ? { language: block.language } : {}),
     ...(block.content !== undefined ? { content: block.content } : {}),

@@ -170,6 +170,15 @@ const handleRestoreVersion = useCallback(async (version: VersionSummaryResponse)
 
 const [exportFormat, setExportFormat] = useState<'pdf' | 'html'>('pdf');
 const [exporting, setExporting] = useState(false);
+const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+const [previewLoading, setPreviewLoading] = useState(false);
+const [previewError, setPreviewError] = useState('');
+
+useEffect(() => {
+  return () => {
+    if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+  };
+}, [pdfPreviewUrl]);
 
 const exportCacheRef = useRef<
   Record<string, { blob: Blob; etag?: string }>
@@ -261,6 +270,48 @@ const exportCacheRef = useRef<
     setMessage,
   ]);
 
+
+  const handlePreviewPdf = useCallback(async () => {
+    if (!docId || isLocalDemo || previewLoading) return;
+
+    setPreviewLoading(true);
+    setPreviewError('');
+    setError('');
+
+    try {
+      const cacheKey = `${docId}:pdf`;
+      const cached = exportCacheRef.current[cacheKey];
+
+      const result = await documentService.exportDocument(
+        docId,
+        'pdf',
+        cached?.etag,
+      );
+
+      const blob = result.blob ?? cached?.blob;
+
+      if (!blob) {
+        throw new Error('The server returned no PDF file.');
+      }
+
+      exportCacheRef.current[cacheKey] = {
+        blob,
+        etag: result.etag,
+      };
+
+      const previewUrl = URL.createObjectURL(blob);
+      setPdfPreviewUrl(previewUrl);
+    } catch (previewFailure) {
+      console.error('PDF preview failed:', previewFailure);
+      setPreviewError(
+        previewFailure instanceof Error
+          ? previewFailure.message
+          : 'Unable to preview this PDF.'
+      );
+    } finally {
+      setPreviewLoading(false);
+    }
+  }, [docId, isLocalDemo, previewLoading, setError]);
   const [draggedBlockId, setDraggedBlockId] = useState<string | null>(null);
   const draggedBlockIdRef = useRef(draggedBlockId);
   draggedBlockIdRef.current = draggedBlockId;
@@ -1242,7 +1293,7 @@ function handleAddParagraph() {
     });
   }
   return (
-    <main>
+    <main style={{ width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box', overflowX: 'hidden', padding: 'clamp(10px, 2vw, 24px)' }}>
       <h1>Document Editor</h1>
       {(!isBrowserOnline || syncStatus === 'reconnecting') && (
         <div
@@ -1310,7 +1361,7 @@ function handleAddParagraph() {
 
       {loading && <p>Loading document...</p>}
       {error && <p role="alert">{error}</p>}
-      {lockConflict && <p role="alert">{lockConflict}</p>}
+      {lockConflict && <p role="alert" style={{ maxWidth: '100%', minWidth: 0, overflowWrap: 'anywhere', boxSizing: 'border-box' }}>{lockConflict}</p>}
       {message && <p role="status">{message}</p>}
 
       {!loading && (
@@ -1328,7 +1379,7 @@ function handleAddParagraph() {
 
           <h2>Document Content</h2>
 
-          <div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', minWidth: 0 }}>
             <button
               type="button"
               onClick={() => {
@@ -1563,6 +1614,13 @@ function handleAddParagraph() {
                       <textarea
                         id={`block-${block.id}`}
                         value={block.text}
+                        placeholder={block.type === 'heading' ? 'Enter a heading...' : "Type '/' or start writing..."}
+                        style={{
+                          minHeight: '72px',
+                          width: '100%',
+                          boxSizing: 'border-box',
+                          resize: 'vertical',
+                        }}
                         readOnly={!isLockedByMe}
                         onSelect={(event) => handleEditorSelection(block.id, event.currentTarget)}
                         onKeyUp={(event) => handleEditorSelection(block.id, event.currentTarget)}
@@ -1616,7 +1674,35 @@ function handleAddParagraph() {
                             });
                           }
 
-                          if (!isLockedByOther && event.key === 'Enter' && !event.shiftKey) {
+                                                    if (
+                            event.currentTarget.selectionStart === event.currentTarget.selectionEnd &&
+                            (
+                              (event.key === 'ArrowUp' &&
+                                !event.currentTarget.value.slice(0, event.currentTarget.selectionStart).includes('\n')) ||
+                              (event.key === 'ArrowDown' &&
+                                !event.currentTarget.value.slice(event.currentTarget.selectionEnd).includes('\n'))
+                            )
+                          ) {
+                            const movingUp = event.key === 'ArrowUp';
+                            const targetBlock = blocks[index + (movingUp ? -1 : 1)];
+
+                            if (targetBlock) {
+                              event.preventDefault();
+                              const targetId = targetBlock.type === 'code_block'
+                                ? `code-${targetBlock.id}`
+                                : `block-${targetBlock.id}`;
+
+                              window.requestAnimationFrame(() => {
+                                const targetEditor = document.getElementById(targetId) as HTMLTextAreaElement | null;
+                                if (targetEditor) {
+                                  targetEditor.focus();
+                                  const position = movingUp ? targetEditor.value.length : 0;
+                                  targetEditor.setSelectionRange(position, position);
+                                }
+                              });
+                            }
+                          }
+if (!isLockedByOther && event.key === 'Enter' && !event.shiftKey) {
                             event.preventDefault();
                             const newBlockId = splitBlockAt(
                               getYDoc(docId),
@@ -1716,11 +1802,45 @@ function handleAddParagraph() {
                             event.target.value,
                           )
                         }
-                        rows={8}
+                                                onKeyDown={(event) => {
+                          if (!docId) return;
+                          if (
+                            event.currentTarget.selectionStart === event.currentTarget.selectionEnd &&
+                            (
+                              (event.key === 'ArrowUp' &&
+                                !event.currentTarget.value.slice(0, event.currentTarget.selectionStart).includes('\n')) ||
+                              (event.key === 'ArrowDown' &&
+                                !event.currentTarget.value.slice(event.currentTarget.selectionEnd).includes('\n'))
+                            )
+                          ) {
+                            const movingUp = event.key === 'ArrowUp';
+                            const targetBlock = blocks[index + (movingUp ? -1 : 1)];
+
+                            if (targetBlock) {
+                              event.preventDefault();
+                              const targetId = targetBlock.type === 'code_block'
+                                ? `code-${targetBlock.id}`
+                                : `block-${targetBlock.id}`;
+
+                              window.requestAnimationFrame(() => {
+                                const targetEditor = document.getElementById(targetId) as HTMLTextAreaElement | null;
+                                if (targetEditor) {
+                                  targetEditor.focus();
+                                  const position = movingUp ? targetEditor.value.length : 0;
+                                  targetEditor.setSelectionRange(position, position);
+                                }
+                              });
+                            }
+                          }
+                        }}rows={8}
                         spellCheck={false}
                         placeholder="Write your code here..."
                         style={{
                           width: '100%',
+                          maxWidth: '100%',
+                          minWidth: 0,
+                          boxSizing: 'border-box',
+                          overflowX: 'auto',
                           fontFamily: 'monospace',
                           whiteSpace: 'pre',
                         }}
@@ -1734,7 +1854,7 @@ function handleAddParagraph() {
                       />
 
 
-                      <pre>
+                      <pre style={{ maxWidth: '100%', minWidth: 0, overflowX: 'auto', whiteSpace: 'pre', boxSizing: 'border-box' }}>
                         <code
                           className={`language-${language}`}
                           dangerouslySetInnerHTML={{
@@ -1884,6 +2004,9 @@ function handleAddParagraph() {
             >
               {exporting ? 'Exporting...' : 'Export Document'}
             </button>
+            <button type="button" onClick={handlePreviewPdf} disabled={previewLoading || exporting || isLocalDemo || loading || !docId}>
+              {previewLoading ? 'Loading preview...' : 'Preview PDF'}
+            </button>
 
             <button
               type="button"
@@ -1894,6 +2017,88 @@ function handleAddParagraph() {
             </button>
           </div>
         </section>
+      )}
+      {previewError && (
+        <div role="alert" style={{ color: '#b91c1c', margin: '12px 0' }}>
+          PDF preview failed: {previewError}
+        </div>
+      )}      {pdfPreviewUrl && (
+        <div
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setPdfPreviewUrl(null);
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') setPdfPreviewUrl(null);
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1100,
+            background: 'rgba(0,0,0,0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 'clamp(6px, 2vw, 20px)',
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pdf-preview-title"
+            style={{
+              width: 'min(1000px, 96vw)',
+              maxWidth: '100%',
+              height: 'min(850px, 92vh)',
+              maxHeight: '100%',
+              minWidth: 0,
+              boxSizing: 'border-box',
+              overflow: 'hidden',
+              background: 'var(--panel-bg, #fff)',
+              color: 'var(--panel-text, #171717)',
+              borderRadius: '10px',
+              padding: '16px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+            }}>
+              <h2 id="pdf-preview-title">PDF Preview</h2>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <a
+                  href={pdfPreviewUrl}
+                  download={`${(title || 'SyncDoc Document').replace(/[<>:"/\\|?*]/g, '-')}.pdf`}
+                >
+                  <button type="button">Download PDF</button>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPdfPreviewUrl(null)}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+            <iframe
+              title="PDF document preview"
+              src={pdfPreviewUrl}
+              style={{
+                width: '100%',
+                flex: 1,
+                border: '1px solid #ccc',
+                borderRadius: '6px',
+              }}
+            />
+          </div>
+        </div>
       )}
       {isHistoryOpen && (
         <div
