@@ -16,8 +16,14 @@ public class AstHtmlCompilerService {
     }
 
     public String compileToHtml(String documentId, List<AstNode> roots) {
+        return compileToHtml(documentId, documentId, roots);
+    }
+
+    public String compileToHtml(String documentId, String documentTitle, List<AstNode> roots) {
         int estimatedCapacity = Math.max(4096, roots.size() * 256);
         StringBuilder sb = new StringBuilder(estimatedCapacity);
+
+        String heading = (documentTitle == null || documentTitle.isBlank()) ? documentId : documentTitle;
 
         sb.append("<!DOCTYPE html><html><head><meta charset=\"UTF-8\"/>")
                 .append("<style>")
@@ -27,10 +33,47 @@ public class AstHtmlCompilerService {
                 .append("ul{margin:0 0 8px 20px;padding:0;}")
                 .append("pre{background:#f4f4f5;padding:10px;font-family:monospace;font-size:9.5pt;white-space:pre-wrap;}")
                 .append("</style></head><body>")
-                .append("<h1>").append(escapeHtml(documentId)).append("</h1>");
+                .append("<h1>").append(escapeHtml(heading)).append("</h1>");
 
         for (AstNode root : roots) {
             appendNode(sb, root, 0);
+        }
+
+        sb.append("</body></html>");
+        return sb.toString();
+    }
+
+    public String buildFallbackHtmlFromContent(String title, String contentJson) {
+        String safeTitle = (title == null || title.isBlank()) ? "SyncDoc Export" : title;
+        StringBuilder sb = new StringBuilder();
+        sb.append("<!DOCTYPE html><html><head><meta charset=\"UTF-8\"/></head><body><h1>")
+                .append(escapeHtml(safeTitle))
+                .append("</h1>");
+
+        if (contentJson != null && !contentJson.isBlank()) {
+            try {
+                JsonNode root = objectMapper.readTree(contentJson);
+                JsonNode children = root.path("children");
+                if (children.isArray()) {
+                    for (JsonNode child : children) {
+                        String type = child.path("type").asText("paragraph");
+                        String text = child.path("text").asText("");
+                        if (text.isBlank()) {
+                            continue;
+                        }
+
+                        switch (type.toLowerCase()) {
+                            case "heading", "h1" -> sb.append("<h1>").append(escapeHtml(text)).append("</h1>");
+                            case "h2" -> sb.append("<h2>").append(escapeHtml(text)).append("</h2>");
+                            case "h3" -> sb.append("<h3>").append(escapeHtml(text)).append("</h3>");
+                            case "code" -> sb.append("<pre>").append(escapeHtml(text)).append("</pre>");
+                            default -> sb.append("<p>").append(escapeHtml(text)).append("</p>");
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Keep heading-only fallback if JSON is malformed
+            }
         }
 
         sb.append("</body></html>");
