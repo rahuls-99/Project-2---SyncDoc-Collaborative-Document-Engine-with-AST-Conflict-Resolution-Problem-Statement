@@ -58,6 +58,7 @@ public class PdfExportService {
                 Font h1Font = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 14, new Color(15, 23, 42));
                 Font h2Font = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 12, new Color(30, 41, 59));
                 Font bodyFont = FontFactory.getFont(FontFactory.HELVETICA, 10.5f, new Color(15, 23, 42));
+                Font quoteFont = FontFactory.getFont(FontFactory.HELVETICA_OBLIQUE, 10.5f, new Color(51, 65, 85));
                 Font codeFont = FontFactory.getFont(FontFactory.COURIER, 9.5f, new Color(15, 23, 42));
 
                 Paragraph title = new Paragraph(
@@ -89,6 +90,14 @@ public class PdfExportService {
 
                         if ("table".equals(tag)) {
                             pdfDoc.add(buildTable(node, bodyFont));
+                        } else if ("ul".equals(tag) || "ol".equals(tag)) {
+                            addListItems(pdfDoc, node, "ol".equals(tag), 0, bodyFont);
+                        } else if ("blockquote".equals(tag)) {
+                            Paragraph p = new Paragraph(text, quoteFont);
+                            p.setIndentationLeft(14f);
+                            p.setSpacingBefore(4f);
+                            p.setSpacingAfter(8f);
+                            pdfDoc.add(p);
                         } else if ("pre".equals(tag) || "code".equals(tag)) {
                             Paragraph p = new Paragraph(text, codeFont);
                             p.setSpacingBefore(4f);
@@ -161,20 +170,66 @@ public class PdfExportService {
         }
     }
 
+    private void addListItems(Document pdfDoc, Node listNode, boolean ordered, int depth, Font font) throws Exception {
+        NodeList children = listNode.getChildNodes();
+        int index = 1;
+        for (int i = 0; i < children.getLength(); i++) {
+            Node child = children.item(i);
+            if (child.getNodeType() != Node.ELEMENT_NODE) continue;
+            String tag = child.getNodeName().toLowerCase();
+            if ("li".equals(tag)) {
+                String prefix = ordered ? (index + ". ") : "• ";
+                String itemText = extractDirectListItemText(child);
+                if (!itemText.isBlank()) {
+                    Paragraph p = new Paragraph(prefix + itemText, font);
+                    p.setIndentationLeft(16f + (depth * 14f));
+                    p.setSpacingAfter(4f);
+                    pdfDoc.add(p);
+                }
+                NodeList nested = child.getChildNodes();
+                for (int j = 0; j < nested.getLength(); j++) {
+                    Node sub = nested.item(j);
+                    if (sub.getNodeType() == Node.ELEMENT_NODE) {
+                        String subTag = sub.getNodeName().toLowerCase();
+                        if ("ul".equals(subTag) || "ol".equals(subTag)) {
+                            addListItems(pdfDoc, sub, "ol".equals(subTag), depth + 1, font);
+                        }
+                    }
+                }
+                index++;
+            } else if ("ul".equals(tag) || "ol".equals(tag)) {
+                addListItems(pdfDoc, child, "ol".equals(tag), depth + 1, font);
+            }
+        }
+    }
+
+    private String extractDirectListItemText(Node liNode) {
+        StringBuilder sb = new StringBuilder();
+        NodeList children = liNode.getChildNodes();
+        for (int i = 0; i < children.getLength(); i++) {
+            Node child = children.item(i);
+            if (child.getNodeType() == Node.ELEMENT_NODE) {
+                String tag = child.getNodeName().toLowerCase();
+                if ("ul".equals(tag) || "ol".equals(tag)) continue;
+            }
+            String t = child.getTextContent();
+            if (t != null) sb.append(t);
+        }
+        return sb.toString().trim();
+    }
+
     private org.w3c.dom.Document parseXhtml(String xhtml) throws Exception {
-        String cleaned = xhtml
-                .replaceFirst("^\\s*<\\?xml[^>]*\\?>\\s*", "")
-                .replaceFirst("(?is)<!DOCTYPE[^>]*>\\s*", "");
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        factory.setNamespaceAware(false);
-        factory.setValidating(false);
+        factory.setNamespaceAware(true);
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", false);
         factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
         factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
         factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+
         DocumentBuilder builder = factory.newDocumentBuilder();
         builder.setEntityResolver((publicId, systemId) -> new InputSource(new StringReader("")));
-        try (ByteArrayInputStream in = new ByteArrayInputStream(cleaned.getBytes(StandardCharsets.UTF_8))) {
+
+        try (ByteArrayInputStream in = new ByteArrayInputStream(xhtml.getBytes(StandardCharsets.UTF_8))) {
             return builder.parse(in);
         }
     }
